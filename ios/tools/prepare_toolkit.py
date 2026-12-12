@@ -116,6 +116,16 @@ replace(
 #endif
 #endif""",
 )
+
+# This Windows-only diagnostic has an API-shaped name but no guest NID.
+replace(
+    root / "tools/gen_hle_nids.py",
+    "        name = m.group(1)\n        out.append((compute_nid(name), name))",
+    """        name = m.group(1)
+        if name == "cell_audio_trace_event":
+            continue
+        out.append((compute_nid(name), name))""",
+)
 replace(
     loader,
     "    uintptr_t brk_now = (uintptr_t)sbrk(0);",

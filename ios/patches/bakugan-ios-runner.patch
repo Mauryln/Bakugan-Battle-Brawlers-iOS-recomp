@@ -159,7 +159,7 @@ index 2964abf..591d791 100644
  }
  
 diff --git a/bakugan-recomp/main.cpp b/bakugan-recomp/main.cpp
-index 833f69c..b5dbb07 100644
+index 833f69c..44db360 100644
 --- a/bakugan-recomp/main.cpp
 +++ b/bakugan-recomp/main.cpp
 @@ -142,12 +142,13 @@ unsigned cellGcm_flip_request_count(void);
@@ -256,7 +256,7 @@ index 833f69c..b5dbb07 100644
  }
  
 +#if defined(__APPLE__)
-+extern "C" int bakugan_ios_run_guest(int argc, char** argv)
++static int run_bakugan(int argc, char** argv)
 +#else
  int main(int argc, char** argv)
 +#endif
@@ -312,6 +312,17 @@ index 833f69c..b5dbb07 100644
      if (bakugan_frame_generation_configure() != 0) return 1;
      ps3_guest_perf_init();
  #endif
+@@ -1610,3 +1648,10 @@ int main(int argc, char** argv)
+      * got anywhere. */
+     return g_sys_process_exit_called ? (int)g_sys_process_exit_code : 0;
+ }
++
++#if defined(__APPLE__)
++extern "C" int bakugan_ios_run_guest(int argc, char** argv)
++{
++    return run_bakugan(argc, argv);
++}
++#endif
 diff --git a/bakugan-recomp/movie_audio.cpp b/bakugan-recomp/movie_audio.cpp
 index 6d58b42..e1d6da9 100644
 --- a/bakugan-recomp/movie_audio.cpp
