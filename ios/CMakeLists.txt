@@ -19,8 +19,8 @@ add_executable(BakuganMetal MACOSX_BUNDLE
     native/main.m
     native/metal_probe.c
 )
-target_include_directories(BakuganMetal PRIVATE "${PS3RECOMP_DIR}/libs/video")
-target_link_libraries(BakuganMetal PRIVATE ps3recomp_runtime
+target_include_directories(BakuganMetal PRIVATE "${PS3RECOMP_DIR}/libs/video" "${PS3RECOMP_DIR}/include")
+target_link_libraries(BakuganMetal PRIVATE
     "-framework UIKit" "-framework UniformTypeIdentifiers")
 target_compile_options(BakuganMetal PRIVATE "$<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>")
 set(BAKUGAN_PORT_DIR "" CACHE PATH "Prepared game runner source for a local native build")
@@ -37,6 +37,7 @@ if(BAKUGAN_PORT_DIR)
     target_link_libraries(BakuganMetal PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,BakuganRecomp>")
 else()
     target_sources(BakuganMetal PRIVATE "${PS3RECOMP_DIR}/runtime/host/host_stubs.c")
+    target_link_libraries(BakuganMetal PRIVATE ps3recomp_runtime)
 endif()
 
 set_target_properties(BakuganMetal PROPERTIES

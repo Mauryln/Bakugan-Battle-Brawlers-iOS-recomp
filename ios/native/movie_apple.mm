@@ -34,7 +34,7 @@ extern "C" void bakugan_ios_clear_movie_plane()
 }
 
 // Called by title hooks that need to distinguish movies from RSX scenes.
-extern "C" int rsx_d3d12_backend_video_active() { return showing_movie.load(); }
+extern "C" int bakugan_ios_movie_active() { return showing_movie.load(); }
 
 struct MovieVideo::Impl {
     AVPlayer* player = nil;
