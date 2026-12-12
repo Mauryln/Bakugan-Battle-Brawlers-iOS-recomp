@@ -1,5 +1,5 @@
 diff --git a/bakugan-recomp/CMakeLists.txt b/bakugan-recomp/CMakeLists.txt
-index bde2572..e83de9a 100644
+index bde2572..b64e70c 100644
 --- a/bakugan-recomp/CMakeLists.txt
 +++ b/bakugan-recomp/CMakeLists.txt
 @@ -142,8 +142,10 @@ message(STATUS "Lifted sources:  ${RECOMP_SOURCE_COUNT} file(s)")
@@ -32,7 +32,7 @@ index bde2572..e83de9a 100644
  )
  
 +if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-+    add_library(${PROJECT_NAME} STATIC ${port_sources} input_context.cpp)
++    add_library(${PROJECT_NAME} STATIC ${port_sources} input_context.cpp sail_video.cpp)
 +else()
 +    add_executable(${PROJECT_NAME} ${port_sources} savedata_overlay.cpp)
 +endif()
@@ -113,7 +113,7 @@ index aa4a9d6..0b227d1 100644
      if (generation.failed.load(std::memory_order_acquire) || !scene || !scene->hudless || !get_camera(*scene, prepare)) {
          skip_frame();
 diff --git a/bakugan-recomp/main.cpp b/bakugan-recomp/main.cpp
-index 833f69c..9101f6b 100644
+index 833f69c..b5dbb07 100644
 --- a/bakugan-recomp/main.cpp
 +++ b/bakugan-recomp/main.cpp
 @@ -142,12 +142,13 @@ unsigned cellGcm_flip_request_count(void);
@@ -179,17 +179,19 @@ index 833f69c..9101f6b 100644
  static void shutdown_subsystems(void)
  {
  #ifdef _WIN32
-@@ -534,6 +549,9 @@ static void shutdown_subsystems(void)
+@@ -534,6 +549,11 @@ static void shutdown_subsystems(void)
      rsx_d3d12_backend_shutdown();
      timeEndPeriod(1);
      fflush(NULL);
 +#elif defined(__APPLE__)
++    extern void bakugan_shutdown_video();
++    bakugan_shutdown_video();
 +    cellAudioQuit();
 +    rsx_metal_backend_shutdown();
  #endif
  }
  
-@@ -660,6 +678,13 @@ static DWORD WINAPI frame_clock(LPVOID)
+@@ -660,6 +680,13 @@ static DWORD WINAPI frame_clock(LPVOID)
      tick_rate_init();
  
      while (InterlockedCompareExchange(&s_frame_clock_stop, 0, 0) == 0) {
@@ -203,7 +205,7 @@ index 833f69c..9101f6b 100644
  #ifdef _WIN32
          /* When the 3-parity ring is full or the next parity's GPU fence is
           * still pending, keep pumping window messages and guest ticks. */
-@@ -1218,7 +1243,11 @@ static bool elf_has_title_id(const char* path, const char* title)
+@@ -1218,7 +1245,11 @@ static bool elf_has_title_id(const char* path, const char* title)
      return false;
  }
  
@@ -215,7 +217,7 @@ index 833f69c..9101f6b 100644
  {
  #if defined(BAKUGAN_SPU_SSE41)
      int cpu_features[4];
-@@ -1399,6 +1428,7 @@ int main(int argc, char** argv)
+@@ -1399,6 +1430,7 @@ int main(int argc, char** argv)
  
      printf("=== ps3recomp game runner ===\n");
  
@@ -223,7 +225,7 @@ index 833f69c..9101f6b 100644
      if (const char* report = getenv("BAKUGAN_BOOT_REPORT")) {
          if (FILE* file = fopen(report, "wb")) {
              const char* keys[] = {"PS3_DEBUG", "PS3_VERBOSE", "PS3_VFS_ROOT", "PS3_GAMEDATA_ROOT", "PS3_SHADERCACHE",
-@@ -1407,7 +1437,8 @@ int main(int argc, char** argv)
+@@ -1407,7 +1439,8 @@ int main(int argc, char** argv)
                  "PS3_WINDOW_MONITOR", "PS3_LANG", "PS3_ANISO",
                  "PS3_LOD_BIAS", "PS3_GRADE", "PS3_BUTTON_PROMPTS",
                  "SPU_INTERP_UNLIFTED", "RSX_ACCUM_FRAME", "GCM_FULL_FRAMES",
@@ -233,7 +235,7 @@ index 833f69c..9101f6b 100644
              for (const char* key : keys)
                  fprintf(file, "%s=%s\n", key, getenv(key) ? getenv(key) : "<unset>");
              fprintf(file, "PS3_UNLOCK_HIDDEN_BAKUGAN=on\n");
-@@ -1443,6 +1474,7 @@ int main(int argc, char** argv)
+@@ -1443,6 +1476,7 @@ int main(int argc, char** argv)
              fclose(file);
          }
      }
@@ -241,7 +243,20 @@ index 833f69c..9101f6b 100644
  
      if (!alloc_guest_vm()) {
          fprintf(stderr, "ERROR: could not allocate the guest address space\n");
-@@ -1572,8 +1604,8 @@ int main(int argc, char** argv)
+@@ -1559,8 +1593,12 @@ int main(int argc, char** argv)
+ #ifdef _WIN32
+     extern void bakugan_install_trophies();
+     bakugan_install_trophies();
++#endif
++#if defined(_WIN32) || defined(__APPLE__)
+     extern void bakugan_install_video();
+     bakugan_install_video();
++#endif
++#ifdef _WIN32
+     /* The firmware's save-data applet does not exist here; the in-game
+      * overlay stands in for it while cellSaveData blocks the guest. */
+     extern void bakugan_savedata_overlay_install(const char* vfs_root);
+@@ -1572,8 +1610,8 @@ int main(int argc, char** argv)
      /* Install the guest-callback hook, then start the frame clock. It no-ops
       * until the title registers its vblank and flip handlers during init. */
      g_ps3_guest_caller = harness_guest_caller;
@@ -278,6 +293,169 @@ index 163ce7e..9579e8a 100644
 +        return !mode.empty() && mode!="0" && mode!="3d";
      }();
      return enabled;
+ }
+diff --git a/bakugan-recomp/movie_video.h b/bakugan-recomp/movie_video.h
+index 58610c4..19e9e07 100644
+--- a/bakugan-recomp/movie_video.h
++++ b/bakugan-recomp/movie_video.h
+@@ -2,6 +2,9 @@
+ #include "video_decoder.h"
+ #include <memory>
+ #include <string>
++#if defined(__APPLE__)
++#include <filesystem>
++#endif
+ 
+ class MovieAudio;
+ 
+@@ -10,7 +13,11 @@ class MovieVideo {
+ public:
+     MovieVideo();
+     ~MovieVideo();
++#if defined(__APPLE__)
++    int32_t open(const std::filesystem::path& path, VideoFrame& format);
++#else
+     int32_t open(const std::wstring& path, VideoFrame& format);
++#endif
+     void start(const MovieAudio* audio_probe = nullptr);
+     void pause(bool value);
+     void close();
+diff --git a/bakugan-recomp/sail_video.cpp b/bakugan-recomp/sail_video.cpp
+index 3ffc32c..0aa8635 100644
+--- a/bakugan-recomp/sail_video.cpp
++++ b/bakugan-recomp/sail_video.cpp
+@@ -15,7 +15,11 @@
+ #include <unordered_map>
+ 
+ extern "C" {
++#if defined(__APPLE__)
++void bakugan_ios_clear_movie_plane(void);
++#else
+ void rsx_d3d12_backend_video_frame(const uint8_t*, uint32_t, uint32_t);
++#endif
+ void ps3_hle_register_ctx(uint32_t, const char*, void (*)(ppu_context*));
+ uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                         uint64_t, uint64_t, uint64_t, uint64_t);
+@@ -35,6 +39,15 @@ std::recursive_timed_mutex sail_mutex;
+ std::atomic<bool> shutting_down{false};
+ thread_local unsigned sail_lock_depth = 0;
+ 
++void clear_movie_plane()
++{
++#if defined(__APPLE__)
++    bakugan_ios_clear_movie_plane();
++#else
++    rsx_d3d12_backend_video_frame(nullptr, 0, 0);
++#endif
++}
++
+ bool av_sync_debug()
+ {
+     static int enabled = -1;
+@@ -86,7 +99,9 @@ struct Player {
+     bool opened = false;
+     bool running = false, paused = false, made_up = false;
+     std::string uri;
++#if !defined(__APPLE__)
+     MovieAudio audio;
++#endif
+     MovieVideo video;
+     VideoFrame frame;
+ };
+@@ -152,8 +167,10 @@ void format(uint32_t ea, const VideoFrame& f)
+ void cleanup(Player& p)
+ {
+     p.video.close();
++#if !defined(__APPLE__)
+     p.audio.stop();
+-    rsx_d3d12_backend_video_frame(nullptr,0,0);
++#endif
++    clear_movie_plane();
+     uint32_t makeup_cb = 0, makeup_arg = 0;
+     if (p.graphics && adapters.count(p.graphics) && p.made_up) {
+         const Adapter a = adapters.at(p.graphics);
+@@ -235,7 +252,11 @@ void open_stream(ppu_context* c)
+     Player* p=player(c);
+     if (!p || !p->graphics || p->descriptor==~0u) { c->gpr[3]=invalid_state; return; }
+     auto path=movie_path(p->uri);
++#if defined(__APPLE__)
++    int32_t rc=path.empty() ? (int32_t)invalid : p->video.open(path,p->frame);
++#else
+     int32_t rc=path.empty() ? (int32_t)invalid : p->video.open(path.wstring(),p->frame);
++#endif
+     if (rc) { fprintf(stderr,"[video] open failed %08X: %s\n",(uint32_t)rc,p->uri.c_str()); c->gpr[3]=invalid; return; }
+     Adapter a=adapters.at(p->graphics);
+     uint32_t scratch=(uint32_t)c->gpr[1]-0x100;
+@@ -263,8 +284,12 @@ void start(ppu_context* c)
+     p->running=true; p->paused=false;
+     if (av_sync_debug())
+         fprintf(stderr,"[AVSYNC][SAIL] start uri=%s %ux%u\n",p->uri.c_str(),p->frame.width,p->frame.height);
++#if defined(__APPLE__)
++    p->video.start();
++#else
+     p->audio.start(movie_path(p->uri).wstring());
+     p->video.start(&p->audio);
++#endif
+     const uint32_t cb = p->callback, arg = p->arg;
+     const uint64_t token = c->gpr[5];
+     complete_cb(cb,arg,10,5,6,token); c->gpr[3]=0;
+@@ -274,11 +299,15 @@ void stop(ppu_context* c)
+ {
+     Player* p=player(c);
+     if (!p) { c->gpr[3]=invalid; return; }
+-    p->running=false; p->video.pause(true); p->audio.stop();
++    p->running=false;
++    p->video.pause(true);
++#if !defined(__APPLE__)
++    p->audio.stop();
++#endif
+     if (av_sync_debug())
+         fprintf(stderr,"[AVSYNC][SAIL] stop frames=%u uri=%s\n",p->video.frames(),p->uri.c_str());
+     fprintf(stderr,"[video] stop after %u frames: %s\n",p->video.frames(),p->uri.c_str());
+-    rsx_d3d12_backend_video_frame(nullptr,0,0);
++    clear_movie_plane();
+     const uint32_t cb = p->callback, arg = p->arg;
+     const uint64_t token = c->gpr[4];
+     complete_cb(cb,arg,11,7,4,token); c->gpr[3]=0;
+@@ -308,12 +337,14 @@ void get_frame(ppu_context* c)
+     // keep running even when asset loading prevents these guest polls.
+     if (p->video.take_finished()) {
+         p->running=false;
++#if !defined(__APPLE__)
+         if (av_sync_debug()) {
+             const auto audio=p->audio.sync_stats();
+             fprintf(stderr,"[AVSYNC][SAIL] finish frames=%u a_finished=%d a_played_ms=%.3f a_submitted_ms=%.3f uri=%s\n",
+                     p->video.frames(),audio.finished,audio.played_sec*1000.0,
+                     audio.submitted_sec*1000.0,p->uri.c_str());
+         }
++#endif
+         const uint32_t cb = p->callback, arg = p->arg;
+         notify_cb(cb,arg,3,0,7); notify_cb(cb,arg,3,0,4);
+     }
+@@ -348,7 +379,9 @@ void set_paused(ppu_context* c)
+     bool paused=c->gpr[4]!=0;
+     p->video.pause(paused);
+     p->paused=paused;
++#if !defined(__APPLE__)
+     p->audio.pause(paused);
++#endif
+     const uint32_t cb = p->callback, arg = p->arg;
+     notify_cb(cb,arg,7,0,paused); c->gpr[3]=0;
+ }
+@@ -405,11 +438,13 @@ void bakugan_shutdown_video()
+         for (auto& entry : players) {
+             if (!entry.second) continue;
+             entry.second->video.close();
++#if !defined(__APPLE__)
+             entry.second->audio.stop();
++#endif
+             entry.second->running = false;
+             entry.second->opened = false;
+         }
+         players.clear();
+     }
+-    rsx_d3d12_backend_video_frame(nullptr, 0, 0);
++    clear_movie_plane();
  }
 diff --git a/bakugan-recomp/stubs.cpp b/bakugan-recomp/stubs.cpp
 index 3bce256..6602b0f 100644

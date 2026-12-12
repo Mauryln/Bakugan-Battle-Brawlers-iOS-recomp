@@ -4,11 +4,17 @@
 
 #include "metal_probe.h"
 #ifdef BAKUGAN_HAS_GUEST
+#import <AVFoundation/AVFoundation.h>
 #import <CommonCrypto/CommonDigest.h>
 #include "guest_port.h"
+extern void bakugan_ios_set_movie_layer(void* layer);
+extern void bakugan_ios_set_save_picker(UIViewController* controller);
 #endif
 
 @interface MetalSurface : UIView
+#ifdef BAKUGAN_HAS_GUEST
+@property(nonatomic) AVPlayerLayer* movie_layer;
+#endif
 @end
 
 @implementation MetalSurface
@@ -16,6 +22,13 @@
 {
     return CAMetalLayer.class;
 }
+#ifdef BAKUGAN_HAS_GUEST
+- (void)layoutSubviews
+{
+    [super layoutSubviews];
+    self.movie_layer.frame = self.bounds;
+}
+#endif
 @end
 
 @interface LauncherController : UIViewController <UIDocumentPickerDelegate>
@@ -213,12 +226,23 @@ static BOOL matches_pal_elf(NSURL* elf)
     preferred_width.active = YES;
     [self.view layoutIfNeeded];
     CAMetalLayer* layer = (CAMetalLayer*)self.surface.layer;
+    AVPlayerLayer* movie_layer = [AVPlayerLayer layer];
+    movie_layer.frame = self.surface.bounds;
+    movie_layer.videoGravity = AVLayerVideoGravityResizeAspect;
+    movie_layer.hidden = YES;
+    [layer addSublayer:movie_layer];
+    self.surface.movie_layer = movie_layer;
+    bakugan_ios_set_movie_layer((__bridge void*)movie_layer);
+    bakugan_ios_set_save_picker(self);
 
     NSThread* worker = [[NSThread alloc] initWithBlock:^{
         @autoreleasepool {
             int status = bakugan_ios_start_guest((__bridge void*)layer, elf.fileSystemRepresentation,
                                                 data.fileSystemRepresentation);
             dispatch_async(dispatch_get_main_queue(), ^{
+                bakugan_ios_set_save_picker(nil);
+                bakugan_ios_set_movie_layer(NULL);
+                [movie_layer removeFromSuperlayer];
                 preferred_width.active = NO;
                 [NSLayoutConstraint deactivateConstraints:self.game_layout];
                 [NSLayoutConstraint activateConstraints:self.preview_layout];

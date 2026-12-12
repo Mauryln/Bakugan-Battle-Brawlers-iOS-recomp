@@ -22,7 +22,7 @@ bash ios/tools/build.sh
 
 El resultado es `dist/BakuganMetal-private.ipa`. Firma la build privada con un perfil que incluya las capacidades en [Bakugan.entitlements](ios/native/Bakugan.entitlements). En el dispositivo, selecciona la carpeta externa y pulsa **Abrir Bakugan**. Conserva ese IPA para uso privado, ya que contiene código recompilado de tu copia. Los datos del disco se leen aparte desde Archivos y las partidas se escriben en el contenedor de la app.
 
-El chequeo de Actions enlaza el runner con un lift sintético del toolkit. La prueba del juego real requiere hardware y el dump. En esta primera integración, entrada y PCM usan la ruta SDL del runtime. Quedan pendientes la ruta de películas de Media Foundation, el selector gráfico de guardado y la paridad visual de las escenas RSX. Valida primero el aviso de guardado, el menú y la primera película, antes de comparar la arena.
+El chequeo de Actions enlaza el runner con un lift sintético del toolkit. La prueba del juego real requiere hardware y el dump. Entrada y PCM usan SDL, las películas MP4 usan AVPlayer con los callbacks Sail del port, y las partidas usan un selector UIKit. Queda por comprobar el comportamiento de esas rutas y la paridad visual con Windows en ambos dispositivos. Valida primero el aviso de guardado, el menú y la primera película, antes de comparar la arena.
 
 ## Referencia de código
 

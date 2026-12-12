@@ -61,7 +61,5 @@ void bakugan_input_observe_title_screen(bool) {}
 player::ExitDialog::Selection bakugan_input_exit_selection() { return player::ExitDialog::Closed; }
 extern "C" bool bakugan_input_pointer(float*, float*) { return false; }
 
-// Title hooks query these Windows host values even when using SDL and Metal.
-// The trial renderer uses the guest resolution and has no host video plane.
-extern "C" int rsx_d3d12_backend_video_active() { return 0; }
+// The mobile renderer starts at the guest raster size.
 extern "C" uint32_t rsx_d3d12_backend_render_scale() { return 1; }

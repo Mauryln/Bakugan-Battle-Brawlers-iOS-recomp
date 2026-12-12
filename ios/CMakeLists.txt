@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(BakuganMetal LANGUAGES C CXX OBJC)
+project(BakuganMetal LANGUAGES C CXX OBJC OBJCXX)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     message(FATAL_ERROR "Configure with -DCMAKE_SYSTEM_NAME=iOS")
@@ -26,10 +26,13 @@ target_compile_options(BakuganMetal PRIVATE "$<$<COMPILE_LANGUAGE:OBJC>:-fobjc-a
 set(BAKUGAN_PORT_DIR "" CACHE PATH "Prepared game runner source for a local native build")
 if(BAKUGAN_PORT_DIR)
     add_subdirectory("${BAKUGAN_PORT_DIR}/bakugan-recomp" game EXCLUDE_FROM_ALL)
-    target_sources(BakuganMetal PRIVATE native/guest_port.cpp)
+    target_sources(BakuganMetal PRIVATE native/guest_port.cpp native/movie_apple.mm native/save_picker.m)
     target_include_directories(BakuganMetal PRIVATE
         "${BAKUGAN_PORT_DIR}/bakugan-recomp" "${PS3RECOMP_DIR}/libs/system")
     target_compile_definitions(BakuganMetal PRIVATE BAKUGAN_HAS_GUEST=1)
+    target_compile_options(BakuganMetal PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+    set_target_properties(BakuganMetal PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
+    target_link_libraries(BakuganMetal PRIVATE "-framework AVFoundation")
     # Static SPU registration uses constructors without symbol references.
     target_link_libraries(BakuganMetal PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,BakuganRecomp>")
 else()
