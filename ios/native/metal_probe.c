@@ -1,6 +1,7 @@
 #include "metal_probe.h"
 
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "rsx_commands.h"
@@ -31,6 +32,7 @@ static void clear_rsx_surface(rsx_state* state)
 
 const char* bakugan_metal_probe(void* layer)
 {
+    fprintf(stderr, "[probe] Starting RSX → Metal test\n");
     if (!rsx_hlsl_to_msl_available())
         return "Falta el traductor de shaders RSX a Metal.";
 
@@ -47,6 +49,7 @@ const char* bakugan_metal_probe(void* layer)
         clear_rsx_surface(state);
         pixel = rsx_metal_backend_readback_center();
     }
+    fprintf(stderr, "[probe] Offscreen init=%d pixel=0x%08x expected=0xff164c70\n", ready, pixel);
     rsx_metal_backend_shutdown();
     if (!ready || pixel != 0xff164c70u) {
         bakugan_metal_probe_mode(0);
@@ -56,6 +59,7 @@ const char* bakugan_metal_probe(void* layer)
 
     bakugan_metal_attach_layer(layer);
     ready = rsx_metal_backend_init(1280, 720, "Bakugan Metal") == 0;
+    fprintf(stderr, "[probe] Visible surface init=%d\n", ready);
     if (ready)
         clear_rsx_surface(state);
     else

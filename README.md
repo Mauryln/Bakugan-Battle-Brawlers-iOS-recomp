@@ -10,6 +10,8 @@ El IPA de [GitHub Actions](https://github.com/Mauryln/metal-test/actions) contie
 2. Abre **Bakugan Metal** y pulsa **Probar Metal**. La app comprueba un píxel de una superficie RSX y luego presenta un rectángulo azul en la vista Metal.
 3. El primer arranque crea la carpeta `game`. En **Archivos → En mi iPad / En mi iPhone → Bakugan Metal → game**, copia el contenido de `recompdata/game` de Windows. El ejecutable descifrado debe quedar en `game/PS3_GAME/USRDIR/EBOOT.elf`. Al volver a Bakugan Metal se detecta automáticamente.
 
+La app escribe `BakuganMetal.log` desde el primer arranque, en **Archivos → En mi iPad / En mi iPhone → Bakugan Metal**. Tras reproducir un problema, pulsa **Compartir log** o adjunta ese archivo desde Archivos. El registro incluye el escaneo de datos y la salida de la prueba Metal o del runner privado. Si supera 2 MiB, el siguiente arranque lo guarda como `BakuganMetal.previous.log`.
+
 ## Compilar la prueba privada de Bakugan
 
 El build privado enlaza el runner ARM64 y tus lifts PPU/SPU de **BLES00758**. Usa Xcode con su SDK de iPhoneOS, CMake, Ninja, Python 3 y pkg-config en un Mac. Recibe los directorios de lifts generados por el [procedimiento del port original](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/blob/49dc47733859aca5422c6a5adf60432a16dde419/docs/BUILD_FROM_SOURCE.md#3-generate-the-european-bles00758-lifts). Puedes generarlos en Windows y trasladarlos a un Mac privado. Conserva juntos los lifts PPU, los SPU de la región y los overlays de audio.

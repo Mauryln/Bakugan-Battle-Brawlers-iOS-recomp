@@ -71,6 +71,36 @@ replace(
 replace(rsx, "          else g_draw_surf_other++; }", "          else g_draw_surf_other++; }\n#endif")
 replace(
     backend,
+    """            if (!drawable) {            /* compositor is busy; skip this frame */
+                dispatch_semaphore_signal(s_inflight);""",
+    """            if (!drawable) {            /* compositor is busy; skip this frame */
+#if TARGET_OS_IPHONE
+                if (s_host_probe)
+                    fprintf(stderr, "[probe] CAMetalLayer returned no drawable\\n");
+#endif
+                dispatch_semaphore_signal(s_inflight);""",
+)
+replace(
+    backend,
+    """            [cb waitUntilCompleted];
+        } else {
+            dispatch_semaphore_t sem = s_inflight;
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> _unused) {""",
+    """            [cb waitUntilCompleted];
+        } else {
+            dispatch_semaphore_t sem = s_inflight;
+#if TARGET_OS_IPHONE
+            const bool log_probe_result = s_host_probe != 0;
+#endif
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> _unused) {
+#if TARGET_OS_IPHONE
+                if (log_probe_result)
+                    fprintf(stderr, "[probe] Visible command buffer status=%ld error=%s\\n",
+                            (long)_unused.status, _unused.error.description.UTF8String ?: "none");
+#endif""",
+)
+replace(
+    backend,
     """#if TARGET_OS_IPHONE
         s_headless = 1;
         rc = create_offscreen();

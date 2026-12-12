@@ -1,6 +1,7 @@
 #include "guest_port.h"
 
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -23,8 +24,11 @@ extern "C" int bakugan_ios_start_guest(void* layer, const char* elf, const char*
     const auto hdd1 = root / "dev_hdd1";
     for (const auto& folder : {hdd0, hdd1}) {
         std::filesystem::create_directories(folder, error);
-        if (error)
+        if (error) {
+            std::fprintf(stderr, "[guest] Could not create %s: %s\n", folder.filename().c_str(),
+                         error.message().c_str());
             return 2;
+        }
     }
 
     setenv("PS3_GAMEDATA_ROOT", data, 1);

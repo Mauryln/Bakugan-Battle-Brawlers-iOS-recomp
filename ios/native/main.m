@@ -1,6 +1,13 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <UIKit/UIKit.h>
 
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
 #include "metal_probe.h"
 #ifdef BAKUGAN_HAS_GUEST
 #import <AVFoundation/AVFoundation.h>
@@ -9,6 +16,45 @@
 extern void bakugan_ios_set_movie_layer(void* layer);
 extern void bakugan_ios_set_save_picker(UIViewController* controller);
 #endif
+
+static NSURL* diagnostic_log_url;
+
+static void start_diagnostics(void)
+{
+    // The guest runtime turns on verbose tracing when stderr is redirected.
+    setenv("PS3_VERBOSE", "0", 1);
+    NSError* error = nil;
+    NSURL* documents = [NSFileManager.defaultManager URLForDirectory:NSDocumentDirectory
+        inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:&error];
+    if (!documents) {
+        NSLog(@"[launcher] Documents: %@", error);
+        return;
+    }
+    NSURL* log = [documents URLByAppendingPathComponent:@"BakuganMetal.log"];
+    NSNumber* size = nil;
+    [log getResourceValue:&size forKey:NSURLFileSizeKey error:NULL];
+    if (size.unsignedLongLongValue >= 2u * 1024u * 1024u) {
+        NSURL* previous = [documents URLByAppendingPathComponent:@"BakuganMetal.previous.log"];
+        if (rename(log.fileSystemRepresentation, previous.fileSystemRepresentation) != 0)
+            NSLog(@"[launcher] Could not rotate diagnostic log: %s", strerror(errno));
+    }
+    int fd = open(log.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (fd < 0) {
+        NSLog(@"[launcher] Could not open diagnostic log: %s", strerror(errno));
+        return;
+    }
+    if (dup2(fd, STDERR_FILENO) < 0) {
+        NSLog(@"[launcher] Could not redirect stderr: %s", strerror(errno));
+        close(fd);
+        return;
+    }
+    if (dup2(fd, STDOUT_FILENO) < 0)
+        fprintf(stderr, "[launcher] Could not redirect stdout: %s\n", strerror(errno));
+    if (fd != STDOUT_FILENO && fd != STDERR_FILENO)
+        close(fd);
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    diagnostic_log_url = log;
+}
 
 @interface MetalSurface : UIView
 #ifdef BAKUGAN_HAS_GUEST
@@ -65,8 +111,14 @@ extern void bakugan_ios_set_save_picker(UIViewController* controller);
     [self.metal_button setTitle:@"Probar Metal" forState:UIControlStateNormal];
     [self.metal_button addTarget:self action:@selector(test_metal) forControlEvents:UIControlEventTouchUpInside];
 
+    UIButton* share = [UIButton buttonWithType:UIButtonTypeSystem];
+    [share setTitle:diagnostic_log_url ? @"Compartir log" : @"Log no disponible"
+           forState:UIControlStateNormal];
+    share.enabled = diagnostic_log_url != nil;
+    [share addTarget:self action:@selector(share_log:) forControlEvents:UIControlEventTouchUpInside];
+
     UIStackView* controls = [[UIStackView alloc] initWithArrangedSubviews:
-        @[title, self.data_status, self.metal_status, self.metal_button]];
+        @[title, self.data_status, self.metal_status, self.metal_button, share]];
     controls.axis = UILayoutConstraintAxisVertical;
     controls.alignment = UIStackViewAlignmentLeading;
     controls.spacing = 10;
@@ -127,11 +179,16 @@ extern void bakugan_ios_set_save_picker(UIViewController* controller);
     self.play_button.enabled = NO;
 #endif
     NSFileManager* files = NSFileManager.defaultManager;
+    fprintf(stderr, "[data] Scan (%s): game/PS3_GAME/USRDIR/EBOOT.elf\n",
+            notification ? "foreground" : "startup");
+    NSError* directory_error = nil;
     NSURL* documents = [files URLForDirectory:NSDocumentDirectory inDomain:NSUserDomainMask
-                               appropriateForURL:nil create:YES error:NULL];
+                               appropriateForURL:nil create:YES error:&directory_error];
     NSURL* game = [documents URLByAppendingPathComponent:@"game" isDirectory:YES];
     if (!game || ![files createDirectoryAtURL:game withIntermediateDirectories:YES
-                                    attributes:nil error:NULL]) {
+                                    attributes:nil error:&directory_error]) {
+        fprintf(stderr, "[data] Documents/game unavailable: %s\n",
+                directory_error.description.UTF8String ?: "unknown error");
         self.data_status.text = @"No se pudo abrir la carpeta game de Bakugan Metal.";
         return;
     }
@@ -139,11 +196,18 @@ extern void bakugan_ios_set_save_picker(UIViewController* controller);
     NSURL* usrdir = [title URLByAppendingPathComponent:@"USRDIR" isDirectory:YES];
     NSURL* elf = [usrdir URLByAppendingPathComponent:@"EBOOT.elf" isDirectory:NO];
     NSNumber* is_file = nil;
-    if (![elf getResourceValue:&is_file forKey:NSURLIsRegularFileKey error:NULL] ||
+    NSError* file_error = nil;
+    if (![elf getResourceValue:&is_file forKey:NSURLIsRegularFileKey error:&file_error] ||
         !is_file.boolValue || ![files isReadableFileAtPath:elf.path]) {
+        fprintf(stderr, "[data] ELF unavailable: PS3_GAME=%d USRDIR=%d regular=%d error=%s\n",
+                [files fileExistsAtPath:title.path], [files fileExistsAtPath:usrdir.path],
+                is_file.boolValue, file_error.description.UTF8String ?: "none");
         self.data_status.text = @"Copia PS3_GAME a Archivos → Bakugan Metal → game.";
         return;
     }
+    NSNumber* elf_size = nil;
+    [elf getResourceValue:&elf_size forKey:NSURLFileSizeKey error:NULL];
+    fprintf(stderr, "[data] ELF readable, size=%s bytes\n", elf_size.stringValue.UTF8String ?: "unknown");
     self.game_elf = elf;
 #ifdef BAKUGAN_HAS_GUEST
     self.data_status.text = @"Datos del juego detectados.";
@@ -153,12 +217,22 @@ extern void bakugan_ios_set_save_picker(UIViewController* controller);
 #endif
 }
 
+- (void)share_log:(UIButton*)sender
+{
+    UIActivityViewController* share = [[UIActivityViewController alloc]
+        initWithActivityItems:@[diagnostic_log_url] applicationActivities:nil];
+    share.popoverPresentationController.sourceView = sender;
+    share.popoverPresentationController.sourceRect = sender.bounds;
+    [self presentViewController:share animated:YES completion:nil];
+}
+
 - (void)test_metal
 {
     bakugan_metal_close_probe();
     const char* error = bakugan_metal_probe((__bridge void*)self.surface.layer);
     self.metal_status.text = error ? [NSString stringWithUTF8String:error] :
         @"Píxel RSX verificado. Presentación Metal enviada.";
+    fprintf(stderr, "[launcher] Metal probe: %s\n", self.metal_status.text.UTF8String);
 }
 
 #ifdef BAKUGAN_HAS_GUEST
@@ -183,6 +257,7 @@ static BOOL matches_pal_elf(NSURL* elf)
 {
     NSURL* elf = self.game_elf;
     if (!matches_pal_elf(elf)) {
+        fprintf(stderr, "[launcher] ELF validation failed for BLES00758\n");
         self.data_status.text = @"El ELF descifrado no coincide con BLES00758.";
         return;
     }
@@ -190,6 +265,7 @@ static BOOL matches_pal_elf(NSURL* elf)
                                                            inDomains:NSUserDomainMask].firstObject;
     NSURL* data = [support URLByAppendingPathComponent:@"Bakugan" isDirectory:YES];
     self.guest_started = YES;
+    fprintf(stderr, "[launcher] Boot requested for BLES00758\n");
     self.play_button.enabled = NO;
     bakugan_metal_close_probe();
     self.metal_button.enabled = NO;
@@ -215,6 +291,7 @@ static BOOL matches_pal_elf(NSURL* elf)
         @autoreleasepool {
             int status = bakugan_ios_start_guest((__bridge void*)layer, elf.fileSystemRepresentation,
                                                 data.fileSystemRepresentation);
+            fprintf(stderr, "[launcher] Guest returned %d\n", status);
             dispatch_async(dispatch_get_main_queue(), ^{
                 bakugan_ios_set_save_picker(nil);
                 bakugan_ios_set_movie_layer(NULL);
@@ -242,6 +319,19 @@ static BOOL matches_pal_elf(NSURL* elf)
 @implementation LauncherDelegate
 - (BOOL)application:(UIApplication*)application didFinishLaunchingWithOptions:(NSDictionary*)options
 {
+    NSBundle* bundle = NSBundle.mainBundle;
+    UIDevice* device = UIDevice.currentDevice;
+#ifdef BAKUGAN_HAS_GUEST
+    const char* variant = "private runner";
+#else
+    const char* variant = "public launcher";
+#endif
+    NSISO8601DateFormatter* clock = [NSISO8601DateFormatter new];
+    fprintf(stderr, "\n[launcher] %s | Bakugan Metal %s (%s) | %s | %s %s\n",
+            [clock stringFromDate:NSDate.date].UTF8String,
+            [[bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] UTF8String],
+            [[bundle objectForInfoDictionaryKey:@"CFBundleVersion"] UTF8String],
+            variant, device.model.UTF8String, device.systemVersion.UTF8String);
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.rootViewController = [LauncherController new];
     [self.window makeKeyAndVisible];
@@ -264,6 +354,7 @@ static BOOL matches_pal_elf(NSURL* elf)
 int main(int argc, char* argv[])
 {
     @autoreleasepool {
+        start_diagnostics();
         return UIApplicationMain(argc, argv, nil, NSStringFromClass(LauncherDelegate.class));
     }
 }
