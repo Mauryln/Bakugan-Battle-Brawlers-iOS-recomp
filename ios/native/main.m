@@ -3,6 +3,10 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include "metal_probe.h"
+#ifdef BAKUGAN_HAS_GUEST
+#import <CommonCrypto/CommonDigest.h>
+#include "guest_port.h"
+#endif
 
 @interface MetalSurface : UIView
 @end
@@ -21,6 +25,13 @@
 @property(nonatomic) UIButton* metal_button;
 @property(nonatomic) NSURL* game_root;
 @property(nonatomic) BOOL has_security_scope;
+#ifdef BAKUGAN_HAS_GUEST
+@property(nonatomic) UIButton* play_button;
+@property(nonatomic) UIButton* folder_button;
+@property(nonatomic) UIStackView* controls;
+@property(nonatomic) NSArray<NSLayoutConstraint*>* preview_layout;
+@property(nonatomic) NSArray<NSLayoutConstraint*>* game_layout;
+#endif
 @end
 
 @implementation LauncherController
@@ -53,6 +64,15 @@
     controls.alignment = UIStackViewAlignmentLeading;
     controls.spacing = 10;
     controls.translatesAutoresizingMaskIntoConstraints = NO;
+#ifdef BAKUGAN_HAS_GUEST
+    self.controls = controls;
+    self.folder_button = choose;
+    self.play_button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.play_button setTitle:@"Abrir Bakugan" forState:UIControlStateNormal];
+    [self.play_button addTarget:self action:@selector(start_game) forControlEvents:UIControlEventTouchUpInside];
+    self.play_button.enabled = NO;
+    [controls addArrangedSubview:self.play_button];
+#endif
 
     self.surface = [MetalSurface new];
     self.surface.backgroundColor = UIColor.blackColor;
@@ -62,7 +82,7 @@
     [self.view addSubview:self.surface];
 
     UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[
+    NSArray<NSLayoutConstraint*>* preview = @[
         [controls.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
         [controls.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
         [controls.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:8],
@@ -71,7 +91,18 @@
         [self.surface.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
         [self.surface.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
         [self.surface.heightAnchor constraintEqualToAnchor:self.surface.widthAnchor multiplier:9.0/16.0],
-    ]];
+    ];
+    [NSLayoutConstraint activateConstraints:preview];
+#ifdef BAKUGAN_HAS_GUEST
+    self.preview_layout = preview;
+    self.game_layout = @[
+        [self.surface.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [self.surface.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
+        [self.surface.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor],
+        [self.surface.heightAnchor constraintEqualToAnchor:self.surface.widthAnchor multiplier:9.0/16.0],
+        [self.surface.heightAnchor constraintLessThanOrEqualToAnchor:safe.heightAnchor],
+    ];
+#endif
     self.data_status.text = @"Selecciona la carpeta que contiene PS3_GAME o copia PS3_GAME a Archivos.";
     self.metal_status.text = @"Prueba de RSX disponible.";
 }
@@ -96,7 +127,12 @@
         [self.game_root stopAccessingSecurityScopedResource];
     self.game_root = root;
     self.has_security_scope = NO;
+#ifdef BAKUGAN_HAS_GUEST
+    self.data_status.text = @"Dump localizado.";
+    self.play_button.enabled = YES;
+#else
     self.data_status.text = @"Dump localizado. Esta build pública abre la prueba Metal.";
+#endif
     return YES;
 }
 
@@ -136,6 +172,68 @@ didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls
         @"Píxel RSX verificado. Presentación Metal enviada.";
 }
 
+#ifdef BAKUGAN_HAS_GUEST
+static BOOL matches_pal_elf(NSURL* elf)
+{
+    NSNumber* file_size;
+    if (![elf getResourceValue:&file_size forKey:NSURLFileSizeKey error:nil] ||
+        file_size.unsignedLongLongValue != 7144736u)
+        return NO;
+    NSData* image = [NSData dataWithContentsOfURL:elf options:NSDataReadingMappedIfSafe error:nil];
+    if (image.length != file_size.unsignedLongLongValue)
+        return NO;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(image.bytes, (CC_LONG)image.length, digest);
+    NSMutableString* hex = [NSMutableString stringWithCapacity:2 * sizeof digest];
+    for (size_t i = 0; i < sizeof digest; ++i)
+        [hex appendFormat:@"%02x", digest[i]];
+    return [hex isEqualToString:@"2bfd1732128fa58cfbc2f1c76b46f78dfc97c0ac9bc87a2f9176bf005a06aba1"];
+}
+
+- (void)start_game
+{
+    NSURL* elf = [self.game_root URLByAppendingPathComponent:@"PS3_GAME/USRDIR/EBOOT.elf"];
+    if (!matches_pal_elf(elf)) {
+        self.data_status.text = @"El ELF descifrado no coincide con BLES00758.";
+        return;
+    }
+    NSURL* support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                                                           inDomains:NSUserDomainMask].firstObject;
+    NSURL* data = [support URLByAppendingPathComponent:@"Bakugan" isDirectory:YES];
+    self.play_button.enabled = NO;
+    bakugan_metal_close_probe();
+    self.metal_button.enabled = NO;
+    self.folder_button.enabled = NO;
+    self.controls.hidden = YES;
+    [NSLayoutConstraint deactivateConstraints:self.preview_layout];
+    [NSLayoutConstraint activateConstraints:self.game_layout];
+    NSLayoutConstraint* preferred_width = [self.surface.widthAnchor
+        constraintEqualToAnchor:self.view.safeAreaLayoutGuide.widthAnchor];
+    preferred_width.priority = UILayoutPriorityDefaultHigh;
+    preferred_width.active = YES;
+    [self.view layoutIfNeeded];
+    CAMetalLayer* layer = (CAMetalLayer*)self.surface.layer;
+
+    NSThread* worker = [[NSThread alloc] initWithBlock:^{
+        @autoreleasepool {
+            int status = bakugan_ios_start_guest((__bridge void*)layer, elf.fileSystemRepresentation,
+                                                data.fileSystemRepresentation);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                preferred_width.active = NO;
+                [NSLayoutConstraint deactivateConstraints:self.game_layout];
+                [NSLayoutConstraint activateConstraints:self.preview_layout];
+                self.controls.hidden = NO;
+                self.metal_status.text = [NSString stringWithFormat:
+                    @"La sesión terminó (%d). Reinicia la app antes de volver a abrir el juego.", status];
+            });
+        }
+    }];
+    worker.name = @"Bakugan PPU";
+    worker.stackSize = 256u * 1024u * 1024u;
+    [worker start];
+}
+#endif
+
 - (void)dealloc
 {
     if (self.has_security_scope)
@@ -155,6 +253,18 @@ didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls
     [self.window makeKeyAndVisible];
     return YES;
 }
+
+#ifdef BAKUGAN_HAS_GUEST
+- (void)applicationWillResignActive:(UIApplication*)application
+{
+    bakugan_ios_set_foreground(0);
+}
+
+- (void)applicationDidBecomeActive:(UIApplication*)application
+{
+    bakugan_ios_set_foreground(1);
+}
+#endif
 @end
 
 int main(int argc, char* argv[])

@@ -23,3 +23,7 @@ jobs:
           name: BakuganMetal-iOS-unsigned
           path: dist/BakuganMetal.ipa
           if-no-files-found: error
+      - name: Compile the title runner with a synthetic PPU lift
+        env:
+          BAKUGAN_CHECK_RUNNER: "1"
+        run: bash ios/tools/build.sh

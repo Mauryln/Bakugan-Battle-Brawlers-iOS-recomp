@@ -1,0 +1,355 @@
+diff --git a/bakugan-recomp/CMakeLists.txt b/bakugan-recomp/CMakeLists.txt
+index bde2572..e83de9a 100644
+--- a/bakugan-recomp/CMakeLists.txt
++++ b/bakugan-recomp/CMakeLists.txt
+@@ -142,8 +142,10 @@ message(STATUS "Lifted sources:  ${RECOMP_SOURCE_COUNT} file(s)")
+ # imported one arrives without SDL2, pthreads, the Metal frameworks or the
+ # Winsock/XInput imports -- the link then fails on every platform for a
+ # different reason. add_subdirectory hands all of that over with the target.
+-add_subdirectory("${PS3RECOMP_DIR}" "${CMAKE_BINARY_DIR}/ps3recomp_sdk"
+-                 EXCLUDE_FROM_ALL)
++if(NOT TARGET ps3recomp_runtime)
++    add_subdirectory("${PS3RECOMP_DIR}" "${CMAKE_BINARY_DIR}/ps3recomp_sdk"
++                     EXCLUDE_FROM_ALL)
++endif()
+ 
+ # ---------------------------------------------------------------------------
+ # The HLE NID table
+@@ -240,10 +242,9 @@ elseif(PORT_ENABLE_SPU)
+     endif()
+ endif()
+ 
+-add_executable(${PROJECT_NAME}
++set(port_sources
+     main.cpp
+     stubs.cpp
+-    savedata_overlay.cpp
+     scene_state.cpp
+     ${PS3RECOMP_SCAFFOLD}
+     ${HLE_NID_TABLE}
+@@ -251,6 +252,12 @@ add_executable(${PROJECT_NAME}
+     ${SPU_SOURCES}
+ )
+ 
++if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    add_library(${PROJECT_NAME} STATIC ${port_sources} input_context.cpp)
++else()
++    add_executable(${PROJECT_NAME} ${port_sources} savedata_overlay.cpp)
++endif()
++
+ # Region of the lifted game. EU = BLES00758 (default), US = BLUS30356. The two
+ # discs are the same build with a 0x70-byte layout delta; the port layer maps
+ # the addresses at compile time (see docs/NTSCU_BLUS30356.md).
+@@ -381,6 +388,17 @@ if(WIN32)
+ 
+     add_subdirectory(third_party/FidelityFX)
+     target_link_libraries(${PROJECT_NAME} PRIVATE bakugan_fidelityfx)
++    find_path(BAKUGAN_DXC_REDIST_DIR NAMES dxcompiler.dll
++        HINTS "$ENV{WindowsSdkDir}/Redist/D3D/x64"
++              "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/Redist/D3D/x64"
++        NO_DEFAULT_PATH)
++    if(BAKUGAN_DXC_REDIST_DIR AND EXISTS "${BAKUGAN_DXC_REDIST_DIR}/dxil.dll")
++        set(_dxc_dlls "${BAKUGAN_DXC_REDIST_DIR}/dxcompiler.dll" "${BAKUGAN_DXC_REDIST_DIR}/dxil.dll")
++        add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
++            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_dxc_dlls} "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
++            VERBATIM)
++        install(FILES ${_dxc_dlls} DESTINATION bin)
++    endif()
+     target_sources(${PROJECT_NAME} PRIVATE video_decoder.cpp movie_audio.cpp movie_video.cpp sail_video.cpp output_upscale.cpp)
+     configure_file(output_upscale.hlsl "${CMAKE_CURRENT_BINARY_DIR}/shaders/present.hlsl" COPYONLY)
+     target_link_libraries(${PROJECT_NAME} PRIVATE
+diff --git a/bakugan-recomp/cutscene_pacing.h b/bakugan-recomp/cutscene_pacing.h
+new file mode 100644
+index 0000000..fcef13a
+--- /dev/null
++++ b/bakugan-recomp/cutscene_pacing.h
+@@ -0,0 +1,5 @@
++#pragma once
++
++namespace bakugan {
++bool realtime_cutscene_active();
++}
+diff --git a/bakugan-recomp/fps_cap.h b/bakugan-recomp/fps_cap.h
+index b559cbf..3e1382b 100644
+--- a/bakugan-recomp/fps_cap.h
++++ b/bakugan-recomp/fps_cap.h
+@@ -2,6 +2,13 @@
+ 
+ namespace bakugan {
+ 
++inline int effective_fps_cap(int configured, bool interpolating, bool realtime_cutscene)
++{
++    if (interpolating || (realtime_cutscene && (configured <= 0 || configured > 30)))
++        return 30;
++    return configured;
++}
++
+ /* Subtract a small CPU wake margin when VSync is active so Present(1, 0) absorbs
+  * the final sub-vblank wait instead of overshooting onto the next vblank
+  * (e.g. 5 vblanks / 28.80 FPS instead of 4.8 vblanks / 30.00 FPS at 144 Hz).
+diff --git a/bakugan-recomp/frame_generation.cpp b/bakugan-recomp/frame_generation.cpp
+index aa4a9d6..0b227d1 100644
+--- a/bakugan-recomp/frame_generation.cpp
++++ b/bakugan-recomp/frame_generation.cpp
+@@ -1,4 +1,5 @@
+ #include "frame_generation.h"
++#include "cutscene_pacing.h"
+ #include "graphics_config.h"
+ #include "rsx_d3d12_backend.h"
+ 
+@@ -319,6 +320,14 @@ void clear_motion_vectors(ID3D12GraphicsCommandList *commands) {
+ 
+ void record_frame(void *commands, const rsx_d3d12_present_scene *scene) {
+     ++generation.frame_id;
++    if (bakugan::realtime_cutscene_active()) {
++        if (generation.enabled.load(std::memory_order_acquire)) {
++            const auto result = configure_dispatch(false, nullptr, "realtime_cutscene");
++            if (result != FFX_OK)
++                log_error("configure cutscene", result);
++        }
++        return;
++    }
+     FfxFsr3DispatchFrameGenerationPrepareDescription prepare{};
+     if (generation.failed.load(std::memory_order_acquire) || !scene || !scene->hudless || !get_camera(*scene, prepare)) {
+         skip_frame();
+diff --git a/bakugan-recomp/main.cpp b/bakugan-recomp/main.cpp
+index 833f69c..9101f6b 100644
+--- a/bakugan-recomp/main.cpp
++++ b/bakugan-recomp/main.cpp
+@@ -142,12 +142,13 @@ unsigned cellGcm_flip_request_count(void);
+  * toolkit's boot harness make. All three expose the same three entry points,
+  * so the frame clock below is backend-agnostic. */
+ #include "fps_cap.h"
++#include "cutscene_pacing.h"
+ #include "d00_overlay.h"
++#include "scene_state.h"
+ #include "store_patch.h"
+ #if defined(_WIN32)
+ #include "output_upscale.h"
+ #include "frame_generation.h"
+-#include "scene_state.h"
+ #include "player_config.h"
+ #include "third_party/FidelityFX/fidelityfx_boot_report.h"
+ #  define rsx_backend_init    rsx_d3d12_backend_init
+@@ -306,6 +307,7 @@ static void fps_cap_wait(void)
+     static int vsync_on = -1;
+     static double next = 0.0;
+     bool interpolating = false;
++    bool cutscene = false;
+     if (cap < 0) {
+         const char* e = getenv("PS3_FPS_CAP");
+         if (e && (!strcmp(e, "monitor") || !strcmp(e, "auto"))) {
+@@ -329,9 +331,11 @@ static void fps_cap_wait(void)
+     }
+ #ifdef _WIN32
+     static bool was_interpolating = false;
++    static bool was_cutscene = false;
+     interpolating = bakugan_frame_generation_active();
++    cutscene = bakugan::realtime_cutscene_active();
+ #endif
+-    const int base_cap = interpolating ? 30 : cap;
++    const int base_cap = bakugan::effective_fps_cap(cap, interpolating, cutscene);
+     static int prev_base_cap = -1;
+     double now = 0.0;
+     if (base_cap > 0) {
+@@ -340,7 +344,13 @@ static void fps_cap_wait(void)
+         now = (double)c.QuadPart / s_qpc_freq2;
+     }
+ #ifdef _WIN32
+-    if (was_interpolating != interpolating) {
++    if (was_cutscene != cutscene) {
++        if (av_sync_debug())
++            fprintf(stderr, "[CUTSCENE] %s flip=%u base_cap=%d\n",
++                    cutscene ? "enter" : "leave", cellGcm_flip_request_count(), base_cap);
++        was_cutscene = cutscene;
++    }
++    if (was_interpolating != interpolating || (prev_base_cap >= 0 && prev_base_cap != base_cap)) {
+         const bool reanchored = (prev_base_cap >= 0 && base_cap > 0)
+             ? bakugan::fps_cap_reanchor_on_transition(prev_base_cap, base_cap, now, &next)
+             : false;
+@@ -521,6 +531,11 @@ extern "C" int cellAudioQuit(void);
+ static volatile LONG s_shutdown_started = 0;
+ static volatile LONG s_frame_clock_stop = 0;
+ 
++#if defined(__APPLE__)
++extern "C" void rsx_metal_backend_shutdown(void);
++extern "C" int bakugan_ios_in_foreground(void);
++#endif
++
+ static void shutdown_subsystems(void)
+ {
+ #ifdef _WIN32
+@@ -534,6 +549,9 @@ static void shutdown_subsystems(void)
+     rsx_d3d12_backend_shutdown();
+     timeEndPeriod(1);
+     fflush(NULL);
++#elif defined(__APPLE__)
++    cellAudioQuit();
++    rsx_metal_backend_shutdown();
+ #endif
+ }
+ 
+@@ -660,6 +678,13 @@ static DWORD WINAPI frame_clock(LPVOID)
+     tick_rate_init();
+ 
+     while (InterlockedCompareExchange(&s_frame_clock_stop, 0, 0) == 0) {
++#if defined(__APPLE__)
++        if (!bakugan_ios_in_foreground()) {
++            Sleep(16);
++            next_tick = (double)qpc_now() * 1000.0 / s_qpc_freq;
++            continue;
++        }
++#endif
+ #ifdef _WIN32
+         /* When the 3-parity ring is full or the next parity's GPU fence is
+          * still pending, keep pumping window messages and guest ticks. */
+@@ -1218,7 +1243,11 @@ static bool elf_has_title_id(const char* path, const char* title)
+     return false;
+ }
+ 
++#if defined(__APPLE__)
++extern "C" int bakugan_ios_run_guest(int argc, char** argv)
++#else
+ int main(int argc, char** argv)
++#endif
+ {
+ #if defined(BAKUGAN_SPU_SSE41)
+     int cpu_features[4];
+@@ -1399,6 +1428,7 @@ int main(int argc, char** argv)
+ 
+     printf("=== ps3recomp game runner ===\n");
+ 
++#ifdef _WIN32
+     if (const char* report = getenv("BAKUGAN_BOOT_REPORT")) {
+         if (FILE* file = fopen(report, "wb")) {
+             const char* keys[] = {"PS3_DEBUG", "PS3_VERBOSE", "PS3_VFS_ROOT", "PS3_GAMEDATA_ROOT", "PS3_SHADERCACHE",
+@@ -1407,7 +1437,8 @@ int main(int argc, char** argv)
+                 "PS3_WINDOW_MONITOR", "PS3_LANG", "PS3_ANISO",
+                 "PS3_LOD_BIAS", "PS3_GRADE", "PS3_BUTTON_PROMPTS",
+                 "SPU_INTERP_UNLIFTED", "RSX_ACCUM_FRAME", "GCM_FULL_FRAMES",
+-                "RSX_PACK_WORKERS", "PAD_REPLAY", "PAD_CLOCK", "PS3_SAVEDATA_CHOICE"};
++                "RSX_PACK_WORKERS", "RSX_DXC_PATH", "RSX_VS_DUMP_HASH", "PAD_REPLAY", "PAD_CLOCK",
++                "PS3_SAVEDATA_CHOICE"};
+             for (const char* key : keys)
+                 fprintf(file, "%s=%s\n", key, getenv(key) ? getenv(key) : "<unset>");
+             fprintf(file, "PS3_UNLOCK_HIDDEN_BAKUGAN=on\n");
+@@ -1443,6 +1474,7 @@ int main(int argc, char** argv)
+             fclose(file);
+         }
+     }
++#endif
+ 
+     if (!alloc_guest_vm()) {
+         fprintf(stderr, "ERROR: could not allocate the guest address space\n");
+@@ -1572,8 +1604,8 @@ int main(int argc, char** argv)
+     /* Install the guest-callback hook, then start the frame clock. It no-ops
+      * until the title registers its vblank and flip handlers during init. */
+     g_ps3_guest_caller = harness_guest_caller;
+-    if (bakugan_output_configure(render_height) != 0) return 1;
+ #ifdef _WIN32
++    if (bakugan_output_configure(render_height) != 0) return 1;
+     if (bakugan_frame_generation_configure() != 0) return 1;
+     ps3_guest_perf_init();
+ #endif
+diff --git a/bakugan-recomp/movie_audio.cpp b/bakugan-recomp/movie_audio.cpp
+index 6d58b42..e1d6da9 100644
+--- a/bakugan-recomp/movie_audio.cpp
++++ b/bakugan-recomp/movie_audio.cpp
+@@ -25,7 +25,8 @@ bool av_sync_debug()
+     static int enabled=-1;
+     if (enabled<0) {
+         const char* e=std::getenv("BAKUGAN_AV_SYNC_DEBUG");
+-        enabled=(e && *e && std::string_view(e)!="0") ? 1 : 0;
++        const std::string_view mode=e ? e : "";
++        enabled=!mode.empty() && mode!="0" && mode!="3d";
+     }
+     return enabled!=0;
+ }
+diff --git a/bakugan-recomp/movie_video.cpp b/bakugan-recomp/movie_video.cpp
+index 163ce7e..9579e8a 100644
+--- a/bakugan-recomp/movie_video.cpp
++++ b/bakugan-recomp/movie_video.cpp
+@@ -19,7 +19,8 @@ bool av_sync_debug()
+ {
+     static const bool enabled=[] {
+         const char* e=std::getenv("BAKUGAN_AV_SYNC_DEBUG");
+-        return e && *e && std::string_view(e)!="0";
++        const std::string_view mode=e ? e : "";
++        return !mode.empty() && mode!="0" && mode!="3d";
+     }();
+     return enabled;
+ }
+diff --git a/bakugan-recomp/stubs.cpp b/bakugan-recomp/stubs.cpp
+index 3bce256..6602b0f 100644
+--- a/bakugan-recomp/stubs.cpp
++++ b/bakugan-recomp/stubs.cpp
+@@ -12,6 +12,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <bit>
+ #include <chrono>
+ #include <cstdio>
+@@ -23,6 +24,7 @@
+ #include <mutex>
+ #include <unordered_map>
+ #include "ppu_recomp.h"
++#include "cutscene_pacing.h"
+ #include "port_region.h"
+ #include "cellPad.h"
+ #include "input_bridge.h"
+@@ -48,6 +50,9 @@ extern "C" void ps3_hle_register_ctx(uint32_t, const char*, void (*)(ppu_context
+ extern "C" unsigned cellGcm_flip_request_count();
+ extern "C" int rsx_d3d12_backend_video_active(void);
+ extern "C" uint32_t rsx_d3d12_backend_render_scale(void);
++#if defined(_WIN32) && !BAKUGAN_REGION_IS_NTSCU
++extern "C" void rsx_d3d12_backend_set_shadow_gap_repair(uint32_t zeta, int (*active)(void));
++#endif
+ extern "C" uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                                   uint64_t, uint64_t, uint64_t, uint64_t);
+ extern "C" uint64_t ppu_guest_call_ct(uint32_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
+@@ -1640,6 +1645,30 @@ void bakugan_install_pc_input()
+     ppu_register_function(bakugan::port_va(0x004439C8u), ctx_arena);
+ }
+ 
++static std::atomic<uint64_t> s_cutscene_tick{0};
++
++bool bakugan::realtime_cutscene_active()
++{
++    const uint32_t flip = cellGcm_flip_request_count();
++    const uint64_t tick = s_cutscene_tick.load(std::memory_order_relaxed);
++    // The task publishes before the next flip. Allow for that flip and one
++    // queued frame, then stop limiting as soon as the task stops updating.
++    return tick && flip - static_cast<uint32_t>(tick - 1) <= 2 &&
++           !rsx_d3d12_backend_video_active();
++}
++
++static void cutscene_task_update(ppu_context* ctx)
++{
++    const auto task = static_cast<uint32_t>(ctx->gpr[3]);
++    // CutScene::CCutSceneTask drives the real-time timeline in states 0..3.
++    // Its last state can still draw a fade before the task retires.
++    constexpr uint32_t kCutSceneTaskVtable = bakugan::port_va(0x0068D8B0u);
++    if (ctx->gpr[2] == kModuleToc && valid_guest_ptr(task) &&
++        vm_read32(task) == kCutSceneTaskVtable && vm_read32(task + 0x14) <= 3)
++        s_cutscene_tick.store(uint64_t{cellGcm_flip_request_count()} + 1, std::memory_order_relaxed);
++    func_0024433C(ctx);
++}
++
+ static void trace_boot_movies(ppu_context* ctx)
+ {
+     const uint32_t self = (uint32_t)ctx->gpr[3];
+@@ -1722,6 +1751,12 @@ static void shadow_light_dir_scaled_pcf(ppu_context* ctx)
+ 
+ extern "C" void ps3_load_prx_modules(void)
+ {
++    ppu_register_function(bakugan::port_va(0x0024433Cu), cutscene_task_update);
++#if defined(_WIN32) && !BAKUGAN_REGION_IS_NTSCU
++    rsx_d3d12_backend_set_shadow_gap_repair(0x0F100000u, []() -> int {
++        return bakugan::realtime_cutscene_active();
++    });
++#endif
+     ppu_register_function(bakugan::port_va(0x002EFB10u), shadow_light_dir_scaled_pcf);
+     if (getenv("BAKUGAN_VIDEO_TRACE"))
+     {

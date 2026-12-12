@@ -18,12 +18,24 @@ endif()
 add_executable(BakuganMetal MACOSX_BUNDLE
     native/main.m
     native/metal_probe.c
-    "${PS3RECOMP_DIR}/runtime/host/host_stubs.c"
 )
 target_include_directories(BakuganMetal PRIVATE "${PS3RECOMP_DIR}/libs/video")
 target_link_libraries(BakuganMetal PRIVATE ps3recomp_runtime
     "-framework UIKit" "-framework UniformTypeIdentifiers")
 target_compile_options(BakuganMetal PRIVATE "$<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>")
+set(BAKUGAN_PORT_DIR "" CACHE PATH "Prepared game runner source for a local native build")
+if(BAKUGAN_PORT_DIR)
+    add_subdirectory("${BAKUGAN_PORT_DIR}/bakugan-recomp" game EXCLUDE_FROM_ALL)
+    target_sources(BakuganMetal PRIVATE native/guest_port.cpp)
+    target_include_directories(BakuganMetal PRIVATE
+        "${BAKUGAN_PORT_DIR}/bakugan-recomp" "${PS3RECOMP_DIR}/libs/system")
+    target_compile_definitions(BakuganMetal PRIVATE BAKUGAN_HAS_GUEST=1)
+    # Static SPU registration uses constructors without symbol references.
+    target_link_libraries(BakuganMetal PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,BakuganRecomp>")
+else()
+    target_sources(BakuganMetal PRIVATE "${PS3RECOMP_DIR}/runtime/host/host_stubs.c")
+endif()
+
 set_target_properties(BakuganMetal PROPERTIES
     LINKER_LANGUAGE CXX
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/native/Info.plist"

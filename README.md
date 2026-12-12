@@ -4,6 +4,26 @@ Pruebas del port nativo de Bakugan para iPhone y iPad. El launcher, el backend M
 
 El IPA de [GitHub Actions](https://github.com/Mauryln/metal-test/actions) contiene un launcher ARM64 con una prueba sintética de RSX → Metal. El IPA se firma para el dispositivo después de descargarlo. El launcher puede localizar un dump externo. La ejecución de Bakugan exige compilar y enlazar los lifts PPU/SPU generados localmente con la copia del usuario.
 
+## Probar el launcher
+
+1. Descarga el artefacto `BakuganMetal-iOS-unsigned` de Actions y firma el IPA con tu perfil de desarrollo para el iPad o iPhone.
+2. Abre **Bakugan Metal** y pulsa **Probar Metal**. La app comprueba un píxel de una superficie RSX y luego presenta un rectángulo azul en la vista Metal.
+3. Para comprobar la selección de datos, selecciona la carpeta que contiene `PS3_GAME/USRDIR/EBOOT.elf` desde Archivos. También puedes copiar `PS3_GAME` a **En mi iPhone/iPad → Bakugan Metal**. Usa los datos extraídos de tu copia y su ELF descifrado.
+
+## Compilar la prueba privada de Bakugan
+
+El build privado enlaza el runner ARM64 y tus lifts PPU/SPU de **BLES00758**. Usa Xcode con su SDK de iPhoneOS, CMake, Ninja, Python 3 y pkg-config en un Mac. Recibe los directorios de lifts generados por el [procedimiento del port original](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/blob/49dc47733859aca5422c6a5adf60432a16dde419/docs/BUILD_FROM_SOURCE.md#3-generate-the-european-bles00758-lifts). Puedes generarlos en Windows y trasladarlos a un Mac privado. Conserva juntos los lifts PPU, los SPU de la región y los overlays de audio.
+
+```bash
+BAKUGAN_PPU_DIR=/ruta/privada/recompiled \
+BAKUGAN_SPU_DIR=/ruta/privada/spu \
+bash ios/tools/build.sh
+```
+
+El resultado es `dist/BakuganMetal-private.ipa`. Firma la build privada con un perfil que incluya las capacidades en [Bakugan.entitlements](ios/native/Bakugan.entitlements). En el dispositivo, selecciona la carpeta externa y pulsa **Abrir Bakugan**. Conserva ese IPA para uso privado, ya que contiene código recompilado de tu copia. Los datos del disco se leen aparte desde Archivos y las partidas se escriben en el contenedor de la app.
+
+El chequeo de Actions enlaza el runner con un lift sintético del toolkit. La prueba del juego real requiere hardware y el dump. En esta primera integración, entrada y PCM usan la ruta SDL del runtime. Quedan pendientes la ruta de películas de Media Foundation, el selector gráfico de guardado y la paridad visual de las escenas RSX. Valida primero el aviso de guardado, el menú y la primera película, antes de comparar la arena.
+
 ## Referencia de código
 
 La build iOS parte del runtime que acompaña al port jugable de Windows, con los cambios de plataforma bajo `ios/`. La instantánea se aplica sobre PS3Recomp `a6d76c895f77eb30b90a806c830544e61821b77f` en un checkout exclusivo de la build. Incluye el estado local del runtime del port con base Git `2c0539f` y excluye el experimento de I/O. La versión upstream [v0.20.0](https://github.com/sp00nznet/ps3recomp/releases/tag/v0.20.0) queda como referencia de integración para contrastar antes de actualizar, ya que cambiar el runtime de base también cambia los contratos RSX y SPURS del juego.
