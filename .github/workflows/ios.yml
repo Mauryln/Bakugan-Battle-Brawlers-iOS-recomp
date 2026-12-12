@@ -1,0 +1,25 @@
+name: iOS Metal
+
+on:
+  push:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  launcher:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify the unsigned ARM64 launcher IPA
+        run: bash ios/tools/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BakuganMetal-iOS-unsigned
+          path: dist/BakuganMetal.ipa
+          if-no-files-found: error

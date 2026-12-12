@@ -1,0 +1,62 @@
+#include "metal_probe.h"
+
+#include <stdint.h>
+#include <stdlib.h>
+
+#include "rsx_commands.h"
+#include "rsx_metal_backend.h"
+#include "rsx_shader_msl.h"
+
+void bakugan_metal_attach_layer(void* layer);
+uint8_t* vm_base;
+
+static void clear_rsx_surface(rsx_state* state)
+{
+    rsx_state_init(state);
+    rsx_process_method(state, NV4097_SET_COLOR_CLEAR_VALUE, 0xff164c70u);
+    rsx_process_method(state, NV4097_CLEAR_SURFACE, 0xf0u);
+    rsx_metal_backend_present();
+}
+
+const char* bakugan_metal_probe(void* layer)
+{
+    if (!rsx_hlsl_to_msl_available())
+        return "Falta el traductor de shaders RSX a Metal.";
+
+    rsx_state* state = calloc(1, sizeof *state);
+    if (!state)
+        return "No hay memoria para preparar la prueba RSX.";
+
+    // Feed the legacy callback directly. A full game drives the FIFO.
+    setenv("PS3RECOMP_RSX_ENGINE", "vtable", 1);
+    bakugan_metal_attach_layer(NULL);
+    int ready = rsx_metal_backend_init(64, 64, "RSX probe") == 0;
+    uint32_t pixel = 0;
+    if (ready) {
+        clear_rsx_surface(state);
+        pixel = rsx_metal_backend_readback_center();
+    }
+    rsx_metal_backend_shutdown();
+    if (!ready || pixel != 0xff164c70u) {
+        unsetenv("PS3RECOMP_RSX_ENGINE");
+        free(state);
+        return "Falló la comprobación del píxel RSX en Metal.";
+    }
+
+    bakugan_metal_attach_layer(layer);
+    ready = rsx_metal_backend_init(1280, 720, "Bakugan Metal") == 0;
+    if (ready)
+        clear_rsx_surface(state);
+    else
+        bakugan_metal_close_probe();
+
+    unsetenv("PS3RECOMP_RSX_ENGINE");
+    free(state);
+    return ready ? NULL : "Metal no pudo inicializar la vista de iOS.";
+}
+
+void bakugan_metal_close_probe(void)
+{
+    rsx_metal_backend_shutdown();
+    bakugan_metal_attach_layer(NULL);
+}
