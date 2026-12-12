@@ -25,15 +25,50 @@ replace(
     """#if TARGET_OS_IPHONE
 // The UIKit host owns the layer and sets it before starting the RSX thread.
 static CAMetalLayer* s_host_layer;
+static int s_host_probe;
 
 void bakugan_metal_attach_layer(void* layer)
 {
     s_host_layer = (__bridge CAMetalLayer*)layer;
 }
+
+void bakugan_metal_probe_mode(int enabled)
+{
+    s_host_probe = enabled;
+}
 #else
 static NSWindow*           s_window;
 #endif""",
 )
+replace(
+    backend,
+    """        if (rsx_draw_engine_enabled() &&
+            rsx_draw_engine_init(s_width, s_height) == 0) {""",
+    """        if (
+#if TARGET_OS_IPHONE
+            !s_host_probe &&
+#endif
+            rsx_draw_engine_enabled() &&
+            rsx_draw_engine_init(s_width, s_height) == 0) {""",
+)
+replace(
+    backend,
+    """    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    s_offscreen""",
+    """    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+#if TARGET_OS_IPHONE
+    td.storageMode = MTLStorageModeShared;
+#endif
+    s_offscreen""",
+)
+
+rsx = root / "libs/video/rsx_commands.c"
+replace(
+    rsx,
+    "        { extern u32 g_draw_surf_eab, g_draw_surf_disp, g_draw_surf_other;",
+    "#ifdef _WIN32\n        { extern u32 g_draw_surf_eab, g_draw_surf_disp, g_draw_surf_other;",
+)
+replace(rsx, "          else g_draw_surf_other++; }", "          else g_draw_surf_other++; }\n#endif")
 replace(
     backend,
     """#if TARGET_OS_IPHONE
@@ -56,21 +91,17 @@ replace(
 )
 
 # The device SDK makes the desktop mach_vm inspection header unavailable.
-# Return the same conservative result as POSIX if a diagnostic asks for the
-# mapped region. The iOS boot path still checks guest ranges before access.
+# Keep the same bounds and permissions check through the system export.
 compat = root / "runtime/platform/win32_compat.c"
 replace(
     compat,
     "#  include <mach/mach_vm.h>",
     """#  include <TargetConditionals.h>
-#  if !TARGET_OS_IPHONE
+#  if TARGET_OS_IPHONE
+extern kern_return_t mach_vm_region(vm_map_read_t, mach_vm_address_t*, mach_vm_size_t*,
+                                    vm_region_flavor_t, vm_region_info_t,
+                                    mach_msg_type_number_t*, mach_port_t*);
+#  else
 #    include <mach/mach_vm.h>
 #  endif""",
-)
-replace(
-    compat,
-    """#if defined(__APPLE__)
-    /* mach_vm_region searches""",
-    """#if defined(__APPLE__) && !TARGET_OS_IPHONE
-    /* mach_vm_region searches""",
 )

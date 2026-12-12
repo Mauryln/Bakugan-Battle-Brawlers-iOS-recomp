@@ -8,7 +8,18 @@
 #include "rsx_shader_msl.h"
 
 void bakugan_metal_attach_layer(void* layer);
+void bakugan_metal_probe_mode(int enabled);
+
+#ifndef BAKUGAN_HAS_GUEST
 uint8_t* vm_base;
+
+// The launcher probe has no guest RAM or page generations.
+void ps3_guest_stamp(uint32_t ea, uint32_t size)
+{
+    (void)ea;
+    (void)size;
+}
+#endif
 
 static void clear_rsx_surface(rsx_state* state)
 {
@@ -28,7 +39,7 @@ const char* bakugan_metal_probe(void* layer)
         return "No hay memoria para preparar la prueba RSX.";
 
     // Feed the legacy callback directly. A full game drives the FIFO.
-    setenv("PS3RECOMP_RSX_ENGINE", "vtable", 1);
+    bakugan_metal_probe_mode(1);
     bakugan_metal_attach_layer(NULL);
     int ready = rsx_metal_backend_init(64, 64, "RSX probe") == 0;
     uint32_t pixel = 0;
@@ -38,7 +49,7 @@ const char* bakugan_metal_probe(void* layer)
     }
     rsx_metal_backend_shutdown();
     if (!ready || pixel != 0xff164c70u) {
-        unsetenv("PS3RECOMP_RSX_ENGINE");
+        bakugan_metal_probe_mode(0);
         free(state);
         return "Falló la comprobación del píxel RSX en Metal.";
     }
@@ -50,7 +61,7 @@ const char* bakugan_metal_probe(void* layer)
     else
         bakugan_metal_close_probe();
 
-    unsetenv("PS3RECOMP_RSX_ENGINE");
+    bakugan_metal_probe_mode(0);
     free(state);
     return ready ? NULL : "Metal no pudo inicializar la vista de iOS.";
 }
