@@ -16,14 +16,13 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-      - name: Build and verify the unsigned ARM64 launcher IPA
+      - name: Build the unsigned ARM64 launcher and link the synthetic title runner
+        env:
+          BAKUGAN_CHECK_RUNNER: "1"
         run: bash ios/tools/build.sh
       - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('dist/BakuganMetal.ipa') != ''
         with:
           name: BakuganMetal-iOS-unsigned
           path: dist/BakuganMetal.ipa
           if-no-files-found: error
-      - name: Compile the title runner with a synthetic PPU lift
-        env:
-          BAKUGAN_CHECK_RUNNER: "1"
-        run: bash ios/tools/build.sh

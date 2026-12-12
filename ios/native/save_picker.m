@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "cellSaveData.h"
 

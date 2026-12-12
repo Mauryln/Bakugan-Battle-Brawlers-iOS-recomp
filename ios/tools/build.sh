@@ -123,6 +123,7 @@ if [[ "${BAKUGAN_CHECK_RUNNER:-0}" == 1 ]]; then
     mkdir -p "$smoke"
     python3 "$toolkit/tools/make_smoke_elf.py" --out "$smoke/smoke.elf" --header "$smoke/ppu_recomp.h"
     cp "$toolkit/runtime/ppu/tests/smoke/smoke_recomp.c" "$smoke/"
+    python3 "$root/ios/tools/prepare_runner_fixture.py" "$port_source/bakugan-recomp" "$smoke"
     build_app "$out/runner-link-check" "-DBAKUGAN_PORT_DIR=$port_source" "-DRECOMP_DIR=$smoke" \
         -DPORT_ENABLE_SPU=OFF -DBAKUGAN_REGION=EU
 fi
