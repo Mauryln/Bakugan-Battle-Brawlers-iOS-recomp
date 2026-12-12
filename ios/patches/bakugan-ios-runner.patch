@@ -112,6 +112,52 @@ index aa4a9d6..0b227d1 100644
      FfxFsr3DispatchFrameGenerationPrepareDescription prepare{};
      if (generation.failed.load(std::memory_order_acquire) || !scene || !scene->hudless || !get_camera(*scene, prepare)) {
          skip_frame();
+diff --git a/bakugan-recomp/input_context.cpp b/bakugan-recomp/input_context.cpp
+index 2964abf..591d791 100644
+--- a/bakugan-recomp/input_context.cpp
++++ b/bakugan-recomp/input_context.cpp
+@@ -7,6 +7,9 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#ifndef _WIN32
++#include <strings.h>
++#endif
+ 
+ namespace player {
+ namespace {
+@@ -311,15 +314,22 @@ bool MouseShakeDetector::step(int dx, int dy, float dt_sec, uint64_t now_ms) {
+ 
+ unsigned pc_button_bit(const char *name) {
+     if (!name || !*name) return 0;
+-    if (!_stricmp(name, "square")) return 0x0001;
+-    if (!_stricmp(name, "triangle")) return 0x0002;
+-    if (!_stricmp(name, "cross")) return 0x0004;
+-    if (!_stricmp(name, "circle")) return 0x0008;
+-    if (!_stricmp(name, "l1")) return 0x0010;
+-    if (!_stricmp(name, "r1")) return 0x0020;
+-    if (!_stricmp(name, "l2")) return 0x0040;
+-    if (!_stricmp(name, "r2")) return 0x0080;
+-    if (!_stricmp(name, "start")) return 0x0800;
++    const auto matches = [name](const char* label) {
++#ifdef _WIN32
++        return _stricmp(name, label) == 0;
++#else
++        return strcasecmp(name, label) == 0;
++#endif
++    };
++    if (matches("square")) return 0x0001;
++    if (matches("triangle")) return 0x0002;
++    if (matches("cross")) return 0x0004;
++    if (matches("circle")) return 0x0008;
++    if (matches("l1")) return 0x0010;
++    if (matches("r1")) return 0x0020;
++    if (matches("l2")) return 0x0040;
++    if (matches("r2")) return 0x0080;
++    if (matches("start")) return 0x0800;
+     return 0;
+ }
+ 
 diff --git a/bakugan-recomp/main.cpp b/bakugan-recomp/main.cpp
 index 833f69c..b5dbb07 100644
 --- a/bakugan-recomp/main.cpp

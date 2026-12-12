@@ -109,6 +109,15 @@ extern kern_return_t mach_vm_region(vm_map_read_t, mach_vm_address_t*, mach_vm_s
 loader = root / "runtime/ppu/ppu_loader.cpp"
 replace(
     loader,
+    "#include <unistd.h>\n#endif",
+    """#include <unistd.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#endif""",
+)
+replace(
+    loader,
     "    uintptr_t brk_now = (uintptr_t)sbrk(0);",
     """#if defined(__APPLE__) && TARGET_OS_IPHONE
     uintptr_t brk_now = 0;
