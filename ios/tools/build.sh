@@ -102,7 +102,9 @@ else
     build_app "$app_build" -DBAKUGAN_PORT_DIR= "$@"
 fi
 app="$app_build/BakuganMetal.app"
-xcrun lipo -verify_arch arm64 "$app/BakuganMetal"
+xcrun lipo "$app/BakuganMetal" -verify_arch arm64
+xcrun vtool -show-build "$app/BakuganMetal" | grep -Eq 'platform[[:space:]]+IOS$'
+plutil -lint "$app/Info.plist"
 if [[ -n "$(find "$app" \( -iname '*.elf' -o -iname '*.iso' -o -name PS3_GAME \) -print -quit)" ]]; then
     echo "Unexpected game data in the iOS bundle" >&2
     exit 1
