@@ -1,6 +1,5 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <UIKit/UIKit.h>
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include "metal_probe.h"
 #ifdef BAKUGAN_HAS_GUEST
@@ -31,16 +30,15 @@ extern void bakugan_ios_set_save_picker(UIViewController* controller);
 #endif
 @end
 
-@interface LauncherController : UIViewController <UIDocumentPickerDelegate>
+@interface LauncherController : UIViewController
 @property(nonatomic) UILabel* data_status;
 @property(nonatomic) UILabel* metal_status;
 @property(nonatomic) MetalSurface* surface;
 @property(nonatomic) UIButton* metal_button;
-@property(nonatomic) NSURL* game_root;
-@property(nonatomic) BOOL has_security_scope;
+@property(nonatomic) NSURL* game_elf;
 #ifdef BAKUGAN_HAS_GUEST
 @property(nonatomic) UIButton* play_button;
-@property(nonatomic) UIButton* folder_button;
+@property(nonatomic) BOOL guest_started;
 @property(nonatomic) UIStackView* controls;
 @property(nonatomic) NSArray<NSLayoutConstraint*>* preview_layout;
 @property(nonatomic) NSArray<NSLayoutConstraint*>* game_layout;
@@ -60,10 +58,6 @@ extern void bakugan_ios_set_save_picker(UIViewController* controller);
     self.data_status.numberOfLines = 0;
     self.data_status.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
 
-    UIButton* choose = [UIButton buttonWithType:UIButtonTypeSystem];
-    [choose setTitle:@"Seleccionar carpeta del juego" forState:UIControlStateNormal];
-    [choose addTarget:self action:@selector(select_game) forControlEvents:UIControlEventTouchUpInside];
-
     self.metal_status = [UILabel new];
     self.metal_status.numberOfLines = 0;
     self.metal_status.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
@@ -72,14 +66,13 @@ extern void bakugan_ios_set_save_picker(UIViewController* controller);
     [self.metal_button addTarget:self action:@selector(test_metal) forControlEvents:UIControlEventTouchUpInside];
 
     UIStackView* controls = [[UIStackView alloc] initWithArrangedSubviews:
-        @[title, self.data_status, choose, self.metal_status, self.metal_button]];
+        @[title, self.data_status, self.metal_status, self.metal_button]];
     controls.axis = UILayoutConstraintAxisVertical;
     controls.alignment = UIStackViewAlignmentLeading;
     controls.spacing = 10;
     controls.translatesAutoresizingMaskIntoConstraints = NO;
 #ifdef BAKUGAN_HAS_GUEST
     self.controls = controls;
-    self.folder_button = choose;
     self.play_button = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.play_button setTitle:@"Abrir Bakugan" forState:UIControlStateNormal];
     [self.play_button addTarget:self action:@selector(start_game) forControlEvents:UIControlEventTouchUpInside];
@@ -116,65 +109,48 @@ extern void bakugan_ios_set_save_picker(UIViewController* controller);
         [self.surface.heightAnchor constraintLessThanOrEqualToAnchor:safe.heightAnchor],
     ];
 #endif
-    self.data_status.text = @"Selecciona la carpeta que contiene PS3_GAME o copia PS3_GAME a Archivos.";
     self.metal_status.text = @"Prueba de RSX disponible.";
+    [self refresh_game_data:nil];
+    // Files can finish copying while the launcher is in the background.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh_game_data:)
+        name:UIApplicationDidBecomeActiveNotification object:nil];
 }
 
-- (void)viewWillAppear:(BOOL)animated
+- (void)refresh_game_data:(NSNotification*)notification
 {
-    [super viewWillAppear:animated];
-    if (self.game_root == nil) {
-        NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
-                                                                inDomains:NSUserDomainMask].firstObject;
-        [self set_game_root_if_valid:documents];
-    }
-}
-
-- (BOOL)set_game_root_if_valid:(NSURL*)root
-{
-    NSString* path = [root.path stringByAppendingPathComponent:@"PS3_GAME/USRDIR/EBOOT.elf"];
-    BOOL directory = NO;
-    if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&directory] || directory)
-        return NO;
-    if (self.has_security_scope)
-        [self.game_root stopAccessingSecurityScopedResource];
-    self.game_root = root;
-    self.has_security_scope = NO;
 #ifdef BAKUGAN_HAS_GUEST
-    self.data_status.text = @"Dump localizado.";
+    if (self.guest_started)
+        return;
+#endif
+    self.game_elf = nil;
+#ifdef BAKUGAN_HAS_GUEST
+    self.play_button.enabled = NO;
+#endif
+    NSFileManager* files = NSFileManager.defaultManager;
+    NSURL* documents = [files URLForDirectory:NSDocumentDirectory inDomain:NSUserDomainMask
+                               appropriateForURL:nil create:YES error:NULL];
+    NSURL* game = [documents URLByAppendingPathComponent:@"game" isDirectory:YES];
+    if (!game || ![files createDirectoryAtURL:game withIntermediateDirectories:YES
+                                    attributes:nil error:NULL]) {
+        self.data_status.text = @"No se pudo abrir la carpeta game de Bakugan Metal.";
+        return;
+    }
+    NSURL* title = [game URLByAppendingPathComponent:@"PS3_GAME" isDirectory:YES];
+    NSURL* usrdir = [title URLByAppendingPathComponent:@"USRDIR" isDirectory:YES];
+    NSURL* elf = [usrdir URLByAppendingPathComponent:@"EBOOT.elf" isDirectory:NO];
+    NSNumber* is_file = nil;
+    if (![elf getResourceValue:&is_file forKey:NSURLIsRegularFileKey error:NULL] ||
+        !is_file.boolValue || ![files isReadableFileAtPath:elf.path]) {
+        self.data_status.text = @"Copia PS3_GAME a Archivos → Bakugan Metal → game.";
+        return;
+    }
+    self.game_elf = elf;
+#ifdef BAKUGAN_HAS_GUEST
+    self.data_status.text = @"Datos del juego detectados.";
     self.play_button.enabled = YES;
 #else
-    self.data_status.text = @"Dump localizado. Esta build pública abre la prueba Metal.";
+    self.data_status.text = @"Datos detectados. Puedes ejecutar la prueba Metal.";
 #endif
-    return YES;
-}
-
-- (void)select_game
-{
-    UIDocumentPickerViewController* picker =
-        [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
-    picker.delegate = self;
-    [self presentViewController:picker animated:YES completion:nil];
-}
-
-- (void)documentPicker:(UIDocumentPickerViewController*)picker
-didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls
-{
-    NSURL* url = urls.firstObject;
-    if (!url)
-        return;
-    BOOL scoped = [url startAccessingSecurityScopedResource];
-    if ([self set_game_root_if_valid:url]) {
-        self.has_security_scope = scoped;
-    } else {
-        if (scoped)
-            [url stopAccessingSecurityScopedResource];
-        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Falta EBOOT.elf"
-            message:@"Abre la carpeta que contiene PS3_GAME/USRDIR/EBOOT.elf."
-            preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Aceptar" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
-    }
 }
 
 - (void)test_metal
@@ -205,7 +181,7 @@ static BOOL matches_pal_elf(NSURL* elf)
 
 - (void)start_game
 {
-    NSURL* elf = [self.game_root URLByAppendingPathComponent:@"PS3_GAME/USRDIR/EBOOT.elf"];
+    NSURL* elf = self.game_elf;
     if (!matches_pal_elf(elf)) {
         self.data_status.text = @"El ELF descifrado no coincide con BLES00758.";
         return;
@@ -213,10 +189,10 @@ static BOOL matches_pal_elf(NSURL* elf)
     NSURL* support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
                                                            inDomains:NSUserDomainMask].firstObject;
     NSURL* data = [support URLByAppendingPathComponent:@"Bakugan" isDirectory:YES];
+    self.guest_started = YES;
     self.play_button.enabled = NO;
     bakugan_metal_close_probe();
     self.metal_button.enabled = NO;
-    self.folder_button.enabled = NO;
     self.controls.hidden = YES;
     [NSLayoutConstraint deactivateConstraints:self.preview_layout];
     [NSLayoutConstraint activateConstraints:self.game_layout];
@@ -257,12 +233,6 @@ static BOOL matches_pal_elf(NSURL* elf)
     [worker start];
 }
 #endif
-
-- (void)dealloc
-{
-    if (self.has_security_scope)
-        [self.game_root stopAccessingSecurityScopedResource];
-}
 @end
 
 @interface LauncherDelegate : UIResponder <UIApplicationDelegate>

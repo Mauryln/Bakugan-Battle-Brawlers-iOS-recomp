@@ -2,13 +2,13 @@
 
 Pruebas del port nativo de Bakugan para iPhone y iPad. El launcher, el backend Metal y la build de Apple viven en [ios/](ios/). La build de Windows se mantiene en el [repositorio original](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp).
 
-El IPA de [GitHub Actions](https://github.com/Mauryln/metal-test/actions) contiene un launcher ARM64 con una prueba sintética de RSX → Metal. El IPA se firma para el dispositivo después de descargarlo. El launcher puede localizar un dump externo. La ejecución de Bakugan exige compilar y enlazar los lifts PPU/SPU generados localmente con la copia del usuario.
+El IPA de [GitHub Actions](https://github.com/Mauryln/metal-test/actions) contiene un launcher ARM64 con una prueba sintética de RSX → Metal. El IPA se firma para el dispositivo después de descargarlo. El launcher detecta los datos copiados a la carpeta `game` de la app. La ejecución de Bakugan exige compilar y enlazar los lifts PPU/SPU generados localmente con la copia del usuario.
 
 ## Probar el launcher
 
 1. Descarga el artefacto `BakuganMetal-iOS-unsigned` de Actions y firma el IPA con tu perfil de desarrollo para el iPad o iPhone.
 2. Abre **Bakugan Metal** y pulsa **Probar Metal**. La app comprueba un píxel de una superficie RSX y luego presenta un rectángulo azul en la vista Metal.
-3. Para comprobar la selección de datos, selecciona la carpeta que contiene `PS3_GAME/USRDIR/EBOOT.elf` desde Archivos. También puedes copiar `PS3_GAME` a **En mi iPhone/iPad → Bakugan Metal**. Usa los datos extraídos de tu copia y su ELF descifrado.
+3. El primer arranque crea la carpeta `game`. En **Archivos → En mi iPad / En mi iPhone → Bakugan Metal → game**, copia el contenido de `recompdata/game` de Windows. El ejecutable descifrado debe quedar en `game/PS3_GAME/USRDIR/EBOOT.elf`. Al volver a Bakugan Metal se detecta automáticamente.
 
 ## Compilar la prueba privada de Bakugan
 
@@ -20,7 +20,7 @@ BAKUGAN_SPU_DIR=/ruta/privada/spu \
 bash ios/tools/build.sh
 ```
 
-El resultado es `dist/BakuganMetal-private.ipa`. Firma la build privada con un perfil que incluya las capacidades en [Bakugan.entitlements](ios/native/Bakugan.entitlements). En el dispositivo, selecciona la carpeta externa y pulsa **Abrir Bakugan**. Conserva ese IPA para uso privado, ya que contiene código recompilado de tu copia. Los datos del disco se leen aparte desde Archivos y las partidas se escriben en el contenedor de la app.
+El resultado es `dist/BakuganMetal-private.ipa`. Firma la build privada con un perfil que incluya las capacidades en [Bakugan.entitlements](ios/native/Bakugan.entitlements). Una vez detectados los datos de `game`, pulsa **Abrir Bakugan**. Conserva ese IPA para uso privado, ya que contiene código recompilado de tu copia. Las partidas se escriben en el contenedor de la app.
 
 El chequeo de Actions enlaza el runner con un lift sintético del toolkit. La prueba del juego real requiere hardware y el dump. Entrada y PCM usan SDL, las películas MP4 usan AVPlayer con los callbacks Sail del port, y las partidas usan un selector UIKit. Queda por comprobar el comportamiento de esas rutas y la paridad visual con Windows en ambos dispositivos. Valida primero el aviso de guardado, el menú y la primera película, antes de comparar la arena.
 
