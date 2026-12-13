@@ -2,6 +2,34 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
+host="$(uname -s)"
+toolchain=()
+case "$host" in
+    Darwin)
+        sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+        ;;
+    Linux)
+        : "${BAKUGAN_IOS_SDK:?Set BAKUGAN_IOS_SDK to the iPhoneOS SDK extracted from your Xcode archive}"
+        : "${BAKUGAN_IOS_BUILTINS:?Set BAKUGAN_IOS_BUILTINS to the Darwin libclang_rt.ios.a from the toolchain}"
+        : "${BAKUGAN_LLVM_BIN:=/usr/lib/llvm-18/bin}"
+        sdk="$(cd "$BAKUGAN_IOS_SDK" && pwd)"
+        [[ -f "$sdk/SDKSettings.json" && -f "$sdk/usr/lib/libSystem.tbd" ]]
+        [[ -f "$BAKUGAN_IOS_BUILTINS" ]]
+        for executable in clang clang++ ld64.lld llvm-ar llvm-ranlib; do
+            [[ -x "$BAKUGAN_LLVM_BIN/$executable" ]] || {
+                echo "Missing LLVM tool: $BAKUGAN_LLVM_BIN/$executable" >&2
+                exit 1
+            }
+        done
+        toolchain=("-DCMAKE_TOOLCHAIN_FILE=$root/ios/tools/wsl-ios.cmake"
+            "-DBAKUGAN_LLVM_BIN=$BAKUGAN_LLVM_BIN"
+            "-DBAKUGAN_IOS_BUILTINS=$BAKUGAN_IOS_BUILTINS")
+        ;;
+    *)
+        echo "Build on macOS or Linux/WSL with an iPhoneOS SDK." >&2
+        exit 1
+        ;;
+esac
 out="${BAKUGAN_BUILD_ROOT:-$root/.build/ios}"
 mkdir -p "$out" "$root/dist"
 out="$(cd "$out" && pwd)"
@@ -26,11 +54,11 @@ git -C "$toolkit" apply --check --index "$root/ios/patches/bakugan-toolkit.patch
 git -C "$toolkit" apply --index --whitespace=nowarn "$root/ios/patches/bakugan-toolkit.patch"
 python3 "$root/ios/tools/prepare_toolkit.py" "$toolkit"
 
-sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
 common=(
     -G Ninja -DCMAKE_BUILD_TYPE=Release
     -DCMAKE_SYSTEM_NAME=iOS "-DCMAKE_OSX_SYSROOT=$sdk"
     -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0
+    "${toolchain[@]}"
 )
 prefix="$out/prefix"
 
@@ -102,20 +130,11 @@ else
     build_app "$app_build" -DBAKUGAN_PORT_DIR= "$@"
 fi
 app="$app_build/BakuganMetal.app"
-xcrun lipo "$app/BakuganMetal" -verify_arch arm64
-xcrun vtool -show-build "$app/BakuganMetal" | grep -Eq 'platform[[:space:]]+IOS$'
-plutil -lint "$app/Info.plist"
 if [[ -n "$(find "$app" \( -iname '*.elf' -o -iname '*.iso' -o -name PS3_GAME \) -print -quit)" ]]; then
     echo "Unexpected game data in the iOS bundle" >&2
     exit 1
 fi
-stage="$(mktemp -d)"
-trap 'rm -rf "$stage"' EXIT
-mkdir "$stage/Payload"
-ditto "$app" "$stage/Payload/BakuganMetal.app"
-ditto -c -k --keepParent "$stage/Payload" "$stage/BakuganMetal.ipa"
-unzip -tq "$stage/BakuganMetal.ipa"
-mv -f "$stage/BakuganMetal.ipa" "$root/dist/$output_name.ipa"
+python3 "$root/ios/tools/package_ipa.py" "$app" "$root/dist/$output_name.ipa"
 
 if [[ "${BAKUGAN_CHECK_RUNNER:-0}" == 1 ]]; then
     prepare_port

@@ -24,6 +24,20 @@ bash ios/tools/build.sh
 
 El resultado es `dist/BakuganMetal-private.ipa`. Firma la build privada con un perfil que incluya las capacidades en [Bakugan.entitlements](ios/native/Bakugan.entitlements). Una vez detectados los datos de `game`, pulsa **Abrir Bakugan**. Conserva ese IPA para uso privado, ya que contiene código recompilado de tu copia. Las partidas se escriben en el contenedor de la app.
 
+### Compilación local experimental desde WSL
+
+Usa un SDK de dispositivo `iPhoneOS*.sdk` extraído de tu copia de Xcode, junto con `libclang_rt.ios.a` de su toolchain. [La guía de xtool](https://xtool.sh/documentation/xtool/installation-linux/) describe cómo extraer el SDK desde el archivo oficial de Apple. El build CMake usa Clang, el linker Mach-O `ld64.lld` y las herramientas de archivos estáticos de LLVM. Usa un directorio de trabajo dentro del filesystem de WSL para compilar.
+
+```bash
+BAKUGAN_IOS_SDK=/ruta/iPhoneOS.sdk \
+BAKUGAN_IOS_BUILTINS=/ruta/libclang_rt.ios.a \
+BAKUGAN_LLVM_BIN=/usr/lib/llvm-18/bin \
+BAKUGAN_BUILD_ROOT="$HOME/.cache/bakugan-ios" \
+BAKUGAN_PPU_DIR=/mnt/c/Users/Varelis/Proyects/ps3recomp-performance/bakugan-recomp/recompiled \
+BAKUGAN_SPU_DIR=/mnt/c/Users/Varelis/Proyects/ps3recomp-performance/bakugan-recomp/spu \
+bash ios/tools/build.sh
+```
+
 El chequeo de Actions enlaza el runner con un lift sintético del toolkit. La prueba del juego real requiere hardware y el dump. Entrada y PCM usan SDL, las películas MP4 usan AVPlayer con los callbacks Sail del port, y las partidas usan un selector UIKit. Queda por comprobar el comportamiento de esas rutas y la paridad visual con Windows en ambos dispositivos. Valida primero el aviso de guardado, el menú y la primera película, antes de comparar la arena.
 
 ## Referencia de código
