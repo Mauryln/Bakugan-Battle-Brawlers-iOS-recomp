@@ -3,7 +3,6 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 host="$(uname -s)"
-toolchain=()
 case "$host" in
     Darwin)
         sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
@@ -58,8 +57,10 @@ common=(
     -G Ninja -DCMAKE_BUILD_TYPE=Release
     -DCMAKE_SYSTEM_NAME=iOS "-DCMAKE_OSX_SYSROOT=$sdk"
     -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0
-    "${toolchain[@]}"
 )
+if [[ "$host" == Linux ]]; then
+    common+=("${toolchain[@]}")
+fi
 prefix="$out/prefix"
 
 build_dependency() {
