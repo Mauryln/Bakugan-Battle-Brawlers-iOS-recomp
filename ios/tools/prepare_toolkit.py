@@ -3396,9 +3396,7 @@ replace(
     """#if defined(__APPLE__)
     if (fd >= 0 && fd < FS_MAX && g_romfs_files[fd].active) {
         RomfsFileSlot& rf = g_romfs_files[fd];
-        if (ppu_vm_size && (uint64_t)buf + nbytes > ppu_vm_size) nbytes = ppu_vm_size - buf;
-        fs_prefault(buf, nbytes);
-        const ssize_t got = bakugan_ios_romfs_pread(rf.off, rf.size, rf.pos, vm_base + buf, (size_t)nbytes);
+        const ssize_t got = romfs_read_guest(rf, rf.pos, buf, nbytes);
         if (got < 0) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
         rf.pos += (uint64_t)got;
         if (got > 0) ps3_guest_stamp(buf, (uint32_t)got);
@@ -3571,9 +3569,7 @@ replace(
 #if defined(__APPLE__)
     if (fd >= 0 && fd < FS_MAX && g_romfs_files[fd].active) {
         const RomfsFileSlot rf = g_romfs_files[fd];
-        if (ppu_vm_size && (uint64_t)buf + size > ppu_vm_size) size = ppu_vm_size - buf;
-        fs_prefault(buf, size);
-        const ssize_t got = bakugan_ios_romfs_pread(rf.off, rf.size, offset, vm_base + buf, (size_t)size);
+        const ssize_t got = romfs_read_guest(rf, offset, buf, size);
         if (got >= 0) {
             n = (size_t)got;
             if (n) ps3_guest_stamp(buf, (uint32_t)n);
@@ -4026,4 +4022,250 @@ replace(
         HANDLE event = (HANDLE)cellGcm_fifo_kick_event();""",
     """    if (dry && cellGcm_fifo_has_commands()) {
         HANDLE event = (HANDLE)cellGcm_fifo_kick_event();""",
+)
+
+
+# Aquos uses WPOS to index the reflection surface. Metal already supplies
+# reciprocal clip W. Do not touch the independent perspective-correct UV path.
+replace(
+    fp,
+    "        if (persp && input_src >= 0x4 && input_src <= 0xD)",
+    """        if (buffered && input_src == 0)
+            snprintf(base, sizeof(base), "_rsx_wpos(input.position)");
+        else if (persp && input_src >= 0x4 && input_src <= 0xD)""",
+)
+replace(
+    fp,
+    "        out_puts(&p, constants_decl);",
+    r"""        out_puts(&p, constants_decl);
+        if (strstr(o.p, "_rsx_wpos("))
+            out_puts(&p,
+                "float4 _rsx_wpos(float4 pos) {\n"
+                "    return float4(pos.x * abs(fp_alpha.y) + fp_alpha.w,\n"
+                "                  pos.y * fp_alpha.y + fp_alpha.z, pos.zw);\n"
+                "}\n");""",
+)
+replace(
+    engine_h,
+    "typedef struct rsx_draw_backend {",
+    """/* SET_SHADER_WINDOW changes between draws sharing a pipeline. The three
+ * spare lanes after alpha ref carry signed raster scale, Y offset and center. */
+static inline void rsx_ios_window(u32 window, float guest_per_host, float* alpha)
+{
+    const int bottom = ((window >> 12) & 15u) == 1u;
+    const float center = ((window >> 16) & 15u) == 1u ? -0.5f : 0.0f;
+    alpha[1] = bottom ? -guest_per_host : guest_per_host;
+    alpha[2] = (bottom ? (float)(window & 0xfffu) : 0.0f) + center;
+    alpha[3] = center;
+}
+
+typedef struct rsx_draw_backend {""",
+)
+replace(
+    engine,
+    "      alpha[1] = alpha[2] = alpha[3] = 0.0f; }",
+    """      const eng_surface* surface = &g.surfaces[target];
+      const float scale = surface->host_h ? (float)surface->h / surface->host_h : 1.0f;
+      rsx_ios_window(rsx_dsp_reg(&g.rsx, 0x1D88u), scale, alpha); }""",
+)
+replace(
+    backend,
+    "    alpha[1] = alpha[2] = alpha[3] = 0.0f;",
+    "    rsx_ios_window(st->shader_window, 1.0f, alpha);",
+)
+
+# Ordered feedback for the full linear RGBA8 pyramid seen in Aquos.
+# Retain all layout checks. A backend without mip generation must still reject it.
+replace(
+    engine_h,
+    "} rsx_draw_backend;",
+    """    u32 (*color_mip_snapshot)(void* user, u32 surface, u32 levels);
+} rsx_draw_backend;""",
+)
+replace(
+    engine,
+    "        t->cubemap || t->mipmaps > 1 || t->depth > 1 ||",
+    """        t->cubemap || t->depth > 1 ||
+        (t->mipmaps > 1 && (!g.be->color_mip_snapshot || base != 0x85u ||
+            t->width != 512 || t->height != 512 || t->mipmaps != 10)) ||""",
+)
+replace(
+    engine,
+    "    u32 feedback[RSX_BE_MAX_COLOR_TARGETS] = {0};",
+    "    u32 snapshots[2][RSX_BE_MAX_COLOR_TARGETS] = {{0}};",
+)
+replace(
+    engine,
+    """            if (!feedback[k]) {
+                const u32 copy = g.be->color_snapshot(g.be->user, s->handle);""",
+    r"""            const int mipped = t.mipmaps > 1 && samplers[u].mip_present && samplers[u].max_lod > 0;
+            u32* feedback = snapshots[mipped];
+            if (!feedback[k]) {
+                const u32 copy = mipped
+                    ? g.be->color_mip_snapshot(g.be->user, s->handle, t.mipmaps)
+                    : g.be->color_snapshot(g.be->user, s->handle);
+                if (copy && t.mipmaps > 1) {
+                    static int reports;
+                    if (PS3_LOG_FIRST(reports, 4))
+                        fprintf(stderr, "[RSX feedback] unit=%u offset=%08x levels=%u max_lod=%.2f window=%08x\n",
+                                u, t.offset, mipped ? t.mipmaps : 1u, samplers[u].max_lod,
+                                rsx_dsp_reg(&g.rsx, 0x1D88u));
+                }""",
+)
+replace(
+    backend,
+    "static u32 eng_color_snapshot(void* user, u32 surface)",
+    "static u32 eng_color_mip_snapshot(void* user, u32 surface, u32 levels)",
+)
+replace(
+    backend,
+    """    td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+    const u32 copy = eng_obj_add([s_dev newTextureWithDescriptor:td]);""",
+    """    td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+    td.mipmapLevelCount = levels;
+    const u32 copy = eng_obj_add([s_dev newTextureWithDescriptor:td]);""",
+)
+replace(
+    backend,
+    "static u32 eng_depth_target_create(void* user, u32 w, u32 h)",
+    """static u32 eng_color_snapshot(void* user, u32 surface)
+{
+    return eng_color_mip_snapshot(user, surface, 1);
+}
+
+static u32 eng_depth_target_create(void* user, u32 w, u32 h)""",
+)
+replace(
+    backend,
+    "\n                                  levels:NSMakeRange(0, 1)",
+    "\n                                  levels:NSMakeRange(0, t.mipmapLevelCount)",
+)
+replace(
+    backend,
+    """              destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [copy endEncoding];""",
+    """              destinationOrigin:MTLOriginMake(0, 0, 0)];
+            if (dst.mipmapLevelCount > 1) [copy generateMipmapsForTexture:dst];
+            [copy endEncoding];""",
+)
+replace(
+    backend,
+    "    .color_snapshot       = eng_color_snapshot,",
+    """    .color_snapshot       = eng_color_snapshot,
+    .color_mip_snapshot   = eng_color_mip_snapshot,""",
+)
+
+replace(backend, '#include "rsx_draw_engine.h"\n', "")
+replace(
+    backend,
+    '#include "rsx_fp_decompiler.h"',
+    '#include "rsx_fp_decompiler.h"\n#include "rsx_draw_engine.h"',
+)
+
+# Match Windows patch 0086 for MultiStream and the two DSP overlays only.
+helpers = root / "runtime/spu/spu_helpers.h"
+replace(
+    helpers,
+    """#if defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
+/* The same fast path four lanes at a time, as two f64x2 halves:""",
+    """#if defined(SPU_FAST_FLOAT) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
+#include <arm_neon.h>
+static inline float32x4_t spu_audio_load(u128 v)
+{
+    return vreinterpretq_f32_u32(vld1q_u32(v._u32));
+}
+static inline u128 spu_audio_store(float32x4_t v)
+{
+    u128 r;
+    vst1q_u32(r._u32, vreinterpretq_u32_f32(v));
+    return r;
+}
+static inline u128 spu_fa(u128 a, u128 b)
+{
+    return spu_audio_store(vaddq_f32(spu_audio_load(a), spu_audio_load(b)));
+}
+static inline u128 spu_fs(u128 a, u128 b)
+{
+    return spu_audio_store(vsubq_f32(spu_audio_load(a), spu_audio_load(b)));
+}
+static inline u128 spu_fm(u128 a, u128 b)
+{
+    return spu_audio_store(vmulq_f32(spu_audio_load(a), spu_audio_load(b)));
+}
+static inline u128 spu_fma(u128 a, u128 b, u128 c)  { return spu_fa(spu_fm(a, b), c); }
+static inline u128 spu_fms(u128 a, u128 b, u128 c)  { return spu_fs(spu_fm(a, b), c); }
+static inline u128 spu_fnms(u128 a, u128 b, u128 c) { return spu_fs(c, spu_fm(a, b)); }
+#elif defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
+/* The same fast path four lanes at a time, as two f64x2 halves:""",
+)
+replace(
+    helpers,
+    """#if defined(SPU_FAST_FLOAT) && (defined(__SSE2__) || defined(_M_X64)) && !defined(SPU_SCALAR_HELPERS)
+    if ((i8 & 0xFF) == 155) {""",
+    """#if defined(SPU_FAST_FLOAT) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
+    if ((i8 & 0xFF) == 155)
+        return spu_audio_store(vcvtq_f32_s32(vld1q_s32(a._s32)));
+#elif defined(SPU_FAST_FLOAT) && (defined(__SSE2__) || defined(_M_X64)) && !defined(SPU_SCALAR_HELPERS)
+    if ((i8 & 0xFF) == 155) {""",
+)
+
+# Local store is big-endian per 32-bit lane. A single REV32 preserves lane order.
+context = root / "runtime/spu/spu_context.h"
+replace(context, "#include <tmmintrin.h>", """#include <tmmintrin.h>
+#elif defined(__ARM_NEON)
+#include <arm_neon.h>""")
+replace(context, """#elif SPU_LS_FASTT
+    uint32_t w0, w1, w2, w3;""", """#elif defined(__ARM_NEON)
+    vst1q_u8(v._u8, vrev32q_u8(vld1q_u8(p)));
+#elif SPU_LS_FAST
+    uint32_t w0, w1, w2, w3;""")
+replace(context, """#elif SPU_LS_FASTT
+    uint32_t w0 = SPU_BSWAP32""", """#elif defined(__ARM_NEON)
+    vst1q_u8(p, vrev32q_u8(vld1q_u8(val._u8)));
+#elif SPU_LS_FAST
+    uint32_t w0 = SPU_BSWAP32""")
+
+
+# Avoid touching every destination page twice for normal ROMFS reads. The
+# anonymous main RAM window is already writable in POSIX vm_init.
+replace(
+    ppu_fs,
+    "static void cellFsRead(ppu_context* ctx)",
+    """#if defined(__APPLE__)
+static ssize_t romfs_read_guest(const RomfsFileSlot& file, uint64_t pos,
+                                uint32_t buf, uint64_t requested)
+{
+    if (!requested || pos >= file.size) return 0;
+    const uint64_t limit = ppu_vm_size ? ppu_vm_size : (1ull << 32);
+    if (!vm_base || buf >= limit) return -1;
+    uint64_t bytes = file.size - pos;
+    if (bytes > requested) bytes = requested;
+    if (bytes > limit - buf) bytes = limit - buf;
+
+    // runtime/memory/vm.h maps [0x10000, 0x10010000) read/write at boot.
+    // Other segments still need the user-mode fault handler before kernel I/O.
+    if (buf < 0x10000u || buf + bytes > 0x10010000ull)
+        fs_prefault(buf, bytes);
+    return bakugan_ios_romfs_pread(file.off, file.size, pos, vm_base + buf, (size_t)bytes);
+}
+#endif
+
+static void cellFsRead(ppu_context* ctx)""",
+)
+
+# replaceRegion consumes the bytes before returning. Never give an in-flight
+# GPU command a pointer into mutable guest RAM. Preserve every face and mip.
+replace(
+    engine,
+    """            const rsx_tex_layout* tl = &lv[m].tl;
+            if (!eng_staging_reserve(tl->dst_row_bytes * tl->rows)) {""",
+    """            const rsx_tex_layout* tl = &lv[m].tl;
+            const int native_rows = tl->compressed || (!tl->swizzled &&
+                (tl->fmt == RSX_TEXFMT_R8 || tl->fmt == RSX_TEXFMT_R8G8));
+            if (native_rows && tl->row_bytes == tl->dst_row_bytes) {
+                g.be->texture_upload(g.be->user, handle, f, m, lv[m].w, lv[m].h,
+                                     face + lv[m].offset, tl->row_bytes, tl->rows);
+                continue;
+            }
+            if (!eng_staging_reserve(tl->dst_row_bytes * tl->rows)) {""",
 )

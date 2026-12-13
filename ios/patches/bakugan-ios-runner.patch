@@ -60,6 +60,19 @@ index bde2572..57c6e07 100644
  # Region of the lifted game. EU = BLES00758 (default), US = BLUS30356. The two
  # discs are the same build with a 0x70-byte layout delta; the port layer maps
  # the addresses at compile time (see docs/NTSCU_BLUS30356.md).
+@@ -285,4 +296,12 @@ if(SPU_SOURCES)
+     if(NOT MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+         set_source_files_properties(${SPU_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2")
+     endif()
++    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
++        foreach(_audio_src IN LISTS SPU_SOURCES)
++            if(_audio_src MATCHES "/(spu_0000_at_0063C400|audio_pcm|audio_mix)/spu_recomp[.]c$")
++                set_property(SOURCE "${_audio_src}" APPEND PROPERTY COMPILE_DEFINITIONS SPU_FAST_FLOAT=1)
++                set_property(SOURCE "${_audio_src}" APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
++            endif()
++        endforeach()
++    endif()
+ endif()
 @@ -381,6 +392,17 @@ if(WIN32)
  
      add_subdirectory(third_party/FidelityFX)
