@@ -193,6 +193,58 @@ replace(
 )
 
 engine = root / "libs/video/rsx_draw_engine.c"
+gcm = root / "libs/video/cellGcmSys.c"
+replace(
+    gcm,
+    """                { static int eng = -1;
+                  if (eng < 0) eng = rsx_draw_engine_enabled();
+                  if (eng) rsx_draw_engine_method((subch << 13) | m, vm_read32(dea)); }""",
+    """                { static int eng = -1;
+                  if (eng < 0) eng = rsx_draw_engine_enabled();
+                  const u32 eng_m = (subch << 13) | m;
+                  if (eng && (subch == 0 || (subch == 1 && !s1_2d) ||
+                              eng_m == 0xE920u || eng_m == 0xE924u || eng_m == 0xE944u))
+                      rsx_draw_engine_method(eng_m, vm_read32(dea)); }""",
+)
+replace(
+    engine,
+    """void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32 h)
+{
+    if (!g.ready || !g.be->color_target_write || !pitch || !w || !h) return;""",
+    """static void eng_textures_touch(u32 location, u32 offset, u32 bytes);
+
+void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32 h)
+{
+    if (!g.ready || !pitch || !w || !h) return;
+    eng_textures_touch(location, offset, pitch * h);
+    if (!g.be->color_target_write) return;""",
+)
+replace(
+    engine,
+    """static void eng_textures_touch(u32 location, u32 offset, u32 bytes)
+{
+    for (u32 i = 0; i < g.n_textures; i++) {
+        eng_texture* e = &g.textures[i];
+        if (e->location == location && e->offset >= offset && e->offset - offset < bytes) {
+            e->last_hash_frame = g.frames - 1u;
+            e->last_full_frame = g.frames - ENG_TEXHASH_FULL_EVERY;   /* hash it all */
+        }
+    }
+}""",
+    """static void eng_textures_touch(u32 location, u32 offset, u32 bytes)
+{
+    for (u32 i = 0; i < g.n_textures; i++) {
+        eng_texture* e = &g.textures[i];
+        const u64 span = e->pitch ? (u64)e->pitch * e->height : (u64)e->width * e->height * 4u;
+        if (e->location == location &&
+            ((e->offset >= offset && (u64)(e->offset - offset) < bytes) ||
+             (offset >= e->offset && (u64)(offset - e->offset) < span))) {
+            e->last_hash_frame = g.frames - 1u;
+            e->last_full_frame = g.frames - ENG_TEXHASH_FULL_EVERY;   /* hash it all */
+        }
+    }
+}""",
+)
 fp = root / "libs/video/rsx_fp_decompiler.c"
 replace(
     fp,
