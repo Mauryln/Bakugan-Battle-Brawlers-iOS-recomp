@@ -31,7 +31,7 @@ Usa un SDK de dispositivo `iPhoneOS*.sdk` extraído de tu copia de Xcode, junto 
 ```bash
 BAKUGAN_IOS_SDK=/ruta/iPhoneOS.sdk \
 BAKUGAN_IOS_BUILTINS=/ruta/libclang_rt.ios.a \
-BAKUGAN_LLVM_BIN=/usr/lib/llvm-18/bin \
+BAKUGAN_LLVM_BIN=/usr/lib/llvm-20/bin \
 BAKUGAN_BUILD_ROOT="$HOME/.cache/bakugan-ios" \
 BAKUGAN_PPU_DIR=/mnt/c/Users/Varelis/Proyects/ps3recomp-performance/bakugan-recomp/recompiled \
 BAKUGAN_SPU_DIR=/mnt/c/Users/Varelis/Proyects/ps3recomp-performance/bakugan-recomp/spu \

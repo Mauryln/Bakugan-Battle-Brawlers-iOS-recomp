@@ -14,12 +14,17 @@ case "$host" in
         sdk="$(cd "$BAKUGAN_IOS_SDK" && pwd)"
         [[ -f "$sdk/SDKSettings.json" && -f "$sdk/usr/lib/libSystem.tbd" ]]
         [[ -f "$BAKUGAN_IOS_BUILTINS" ]]
-        for executable in clang clang++ ld64.lld llvm-ar llvm-ranlib; do
+        for executable in clang clang++ ld64.lld llvm-ar llvm-ranlib llvm-install-name-tool; do
             [[ -x "$BAKUGAN_LLVM_BIN/$executable" ]] || {
                 echo "Missing LLVM tool: $BAKUGAN_LLVM_BIN/$executable" >&2
                 exit 1
             }
         done
+        if ! printf '#include <stdio.h>\n#import <UIKit/UIKit.h>\n' |
+            "$BAKUGAN_LLVM_BIN/clang" --target=arm64-apple-ios17.0 -isysroot "$sdk" -fobjc-arc -x objective-c -fsyntax-only -; then
+            echo "The selected iPhoneOS SDK headers do not compile with this Clang." >&2
+            exit 1
+        fi
         toolchain=("-DCMAKE_TOOLCHAIN_FILE=$root/ios/tools/wsl-ios.cmake"
             "-DBAKUGAN_LLVM_BIN=$BAKUGAN_LLVM_BIN"
             "-DBAKUGAN_IOS_BUILTINS=$BAKUGAN_IOS_BUILTINS")
@@ -62,6 +67,7 @@ if [[ "$host" == Linux ]]; then
     common+=("${toolchain[@]}")
 fi
 prefix="$out/prefix"
+jobs="${BAKUGAN_BUILD_JOBS:-3}"
 
 build_dependency() {
     local name="$1" repository="$2" revision="$3"
@@ -72,7 +78,7 @@ build_dependency() {
     fi
     cmake -S "$source" -B "$out/$name-build" "${common[@]}" \
         "-DCMAKE_INSTALL_PREFIX=$prefix" "$@"
-    cmake --build "$out/$name-build" --target install --parallel 3
+    cmake --build "$out/$name-build" --target install --parallel "$jobs"
 }
 
 build_dependency sdl2 https://github.com/libsdl-org/SDL.git release-2.32.10 \
@@ -93,7 +99,7 @@ build_app() {
         "-DSDL2_DIR=$prefix/lib/cmake/SDL2" "-Dglslang_DIR=$prefix/lib/cmake/glslang" \
         -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" \
         "$@"
-    cmake --build "$app_build" --target BakuganMetal --parallel 3
+    cmake --build "$app_build" --target BakuganMetal --parallel "$jobs"
 }
 
 prepare_port() {

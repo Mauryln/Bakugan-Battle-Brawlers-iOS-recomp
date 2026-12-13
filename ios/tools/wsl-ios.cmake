@@ -6,6 +6,7 @@ set(CMAKE_OBJC_COMPILER "${CMAKE_C_COMPILER}")
 set(CMAKE_OBJCXX_COMPILER "${CMAKE_CXX_COMPILER}")
 set(CMAKE_AR "${BAKUGAN_LLVM_BIN}/llvm-ar")
 set(CMAKE_RANLIB "${BAKUGAN_LLVM_BIN}/llvm-ranlib")
+set(CMAKE_INSTALL_NAME_TOOL "${BAKUGAN_LLVM_BIN}/llvm-install-name-tool")
 
 foreach(language IN ITEMS C CXX OBJC OBJCXX)
     set(CMAKE_${language}_COMPILER_TARGET "arm64-apple-ios17.0")
