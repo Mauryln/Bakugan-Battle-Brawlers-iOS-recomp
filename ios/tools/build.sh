@@ -76,6 +76,15 @@ build_dependency() {
     if [[ ! -d "$source/.git" ]]; then
         git clone --quiet --depth 1 --branch "$revision" "$repository" "$source"
     fi
+    if [[ "$host" == Linux && "$name" == sdl2 ]]; then
+        # SDL's framework spelling relies on a case-insensitive SDK path.
+        python3 -c 'from pathlib import Path; import sys
+p = Path(sys.argv[1])
+old = p.read_bytes()
+new = old.replace(b"FRAMEWORK,Coremotion>", b"FRAMEWORK,CoreMotion>")
+if new != old:
+    p.write_bytes(new)' "$source/CMakeLists.txt"
+    fi
     cmake -S "$source" -B "$out/$name-build" "${common[@]}" \
         "-DCMAKE_INSTALL_PREFIX=$prefix" "$@"
     cmake --build "$out/$name-build" --target install --parallel "$jobs"
