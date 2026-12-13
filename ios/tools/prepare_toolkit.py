@@ -1985,9 +1985,15 @@ replace(
 } EngFpMetaSlot;
 
 static EngFpMetaSlot s_fp_meta_cache[256];
-static u8  s_vp_cache_raw[8192];
-static u32 s_vp_cache_bytes;
-static u64 s_vp_cache_hash;
+typedef struct {
+    u64 hash;
+    u32 bytes;
+    u32 first;
+    u32 last;
+    u8  raw[8192];
+} EngVpCacheSlot;
+static EngVpCacheSlot s_vp_cache[16];
+static u32 s_vp_cache_next;
 
 static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
                             const rsx_be_render_state* rs,
@@ -2093,17 +2099,34 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
         key = eng_fnv1a(&fixed_tag, sizeof fixed_tag, key);
     } else {
         const u32 vp_bytes = vp_instrs * 16u;
-        u64 vp_hash;
-        if (vp_bytes <= sizeof s_vp_cache_raw && vp_bytes == s_vp_cache_bytes &&
-            memcmp(s_vp_cache_raw, vp_uc, vp_bytes) == 0) {
-            vp_hash = s_vp_cache_hash;
+        u64 vp_hash = 0;
+        int vp_hit = 0;
+        if (vp_bytes > 0 && vp_bytes <= sizeof s_vp_cache[0].raw) {
+            u32 first = 0, last = 0;
+            memcpy(&first, vp_uc, sizeof first);
+            memcpy(&last, vp_uc + vp_bytes - sizeof last, sizeof last);
+            for (u32 vi = 0; vi < 16u; vi++) {
+                if (s_vp_cache[vi].bytes == vp_bytes &&
+                    s_vp_cache[vi].first == first &&
+                    s_vp_cache[vi].last == last &&
+                    memcmp(s_vp_cache[vi].raw, vp_uc, vp_bytes) == 0) {
+                    vp_hash = s_vp_cache[vi].hash;
+                    vp_hit = 1;
+                    break;
+                }
+            }
+            if (!vp_hit) {
+                vp_hash = eng_fnv1a(vp_uc, vp_bytes, 1469598103934665603ull);
+                EngVpCacheSlot* slot = &s_vp_cache[s_vp_cache_next & 15u];
+                s_vp_cache_next++;
+                memcpy(slot->raw, vp_uc, vp_bytes);
+                slot->bytes = vp_bytes;
+                slot->first = first;
+                slot->last = last;
+                slot->hash = vp_hash;
+            }
         } else {
             vp_hash = eng_fnv1a(vp_uc, vp_bytes, 1469598103934665603ull);
-            if (vp_bytes <= sizeof s_vp_cache_raw) {
-                memcpy(s_vp_cache_raw, vp_uc, vp_bytes);
-                s_vp_cache_bytes = vp_bytes;
-                s_vp_cache_hash = vp_hash;
-            }
         }
         key = eng_fnv1a(&vp_hash, sizeof vp_hash, key);
         key = eng_fnv1a(&fp_struct_hash, sizeof fp_struct_hash, key);
@@ -2175,6 +2198,9 @@ static id<MTLBuffer> s_eng_stage_buf[MTL_MAX_INFLIGHT];
 static id<MTLBuffer> s_eng_sync_stage_buf;
 static u32 s_eng_stage_ring_idx;
 static u32 s_eng_last_vs_cb_off, s_eng_last_vs_cb_bytes, s_eng_last_vs_cb_serial;
+static u32 s_eng_last_ps_cb_off, s_eng_last_ps_cb_bytes;
+static u64 s_eng_samp_mru_key;
+static int s_eng_samp_mru_slot = -1;
 extern u32 rsx_draw_engine_vp_cb_serial(void);""",
 )
 replace(
@@ -2692,6 +2718,7 @@ replace(
         s_eng_stage_used = 0;
         s_eng_last_vs_cb_bytes = 0;
         s_eng_last_vs_cb_serial = 0;
+        s_eng_last_ps_cb_bytes = 0;
         eng_collect_retired_objects();""",
 )
 replace(
@@ -3515,4 +3542,228 @@ replace(
     } else
 #endif
     if (fd >= 0 && fd < FS_MAX && g_files[fd]) {""",
+)
+
+timer = root / "runtime/syscalls/sys_timer.c"
+replace(
+    timer,
+    """#include <string.h>
+#include <stdlib.h>
+#include "ps3emu/guest_perf.h\"""",
+    """#include <string.h>
+#include <stdlib.h>
+#ifdef __APPLE__
+#include <mach/mach_time.h>
+#endif
+#include "ps3emu/guest_perf.h\"""",
+)
+replace(
+    timer,
+    """#else
+    if (usec > 0) {
+        struct timespec ts;
+        ts.tv_sec  = (time_t)(usec / 1000000);
+        ts.tv_nsec = (long)((usec % 1000000) * 1000);
+        nanosleep(&ts, NULL);
+    }
+#endif""",
+    """#else
+    if (usec > 0) {
+#ifdef __APPLE__
+        mach_timebase_info_data_t tb;
+        mach_timebase_info(&tb);
+        const uint64_t ticks =
+            (uint64_t)(((__uint128_t)usec * 1000ULL * tb.denom) / tb.numer);
+        mach_wait_until(mach_absolute_time() + ticks);
+#else
+        struct timespec ts;
+        ts.tv_sec  = (time_t)(usec / 1000000);
+        ts.tv_nsec = (long)((usec % 1000000) * 1000);
+        nanosleep(&ts, NULL);
+#endif
+    }
+#endif""",
+)
+
+replace(
+    audio,
+    """  typedef HANDLE thread_t;""",
+    """  typedef HANDLE audio_thread_t;""",
+)
+replace(
+    audio,
+    """  typedef pthread_t thread_t;""",
+    """  typedef pthread_t audio_thread_t;""",
+)
+replace(
+    audio,
+    """static thread_t      s_mix_thread;""",
+    """static audio_thread_t s_mix_thread;""",
+)
+replace(
+    audio,
+    """  #include <pthread.h>
+  #include <unistd.h>
+  #include <time.h>""",
+    """  #include <pthread.h>
+  #include <unistd.h>
+  #include <time.h>
+#ifdef __APPLE__
+  #include <mach/mach_time.h>
+#endif""",
+)
+replace(
+    audio,
+    """#else
+static void* audio_mix_thread_func(void* arg)
+{
+    (void)arg;
+    printf("[cellAudio] Mixing thread started\\n");
+
+    while (s_mix_thread_running) {
+        audio_mix_one_block();
+        audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
+        audio_notify_event_queues();
+
+        u32 queued = audio_backend_queued_samples();
+        if (queued > CELL_AUDIO_BLOCK_SAMPLES * 4) {
+            usleep(5000);
+        } else {
+            usleep(2000);
+        }
+    }
+
+    printf("[cellAudio] Mixing thread stopped\\n");
+    return NULL;
+}
+#endif""",
+    """#else
+static void* audio_mix_thread_func(void* arg)
+{
+    (void)arg;
+    printf("[cellAudio] Mixing thread started\\n");
+
+#ifdef __APPLE__
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    const u64 step_ticks =
+        (u64)(((__uint128_t)16000000ULL * tb.denom) / (3ULL * tb.numer));
+    u64 next_ticks = mach_absolute_time();
+
+    while (s_mix_thread_running) {
+        audio_mix_one_block();
+        audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
+        audio_notify_event_queues();
+
+        const u32 queued = audio_backend_queued_samples();
+        next_ticks += step_ticks;
+        if (queued > CELL_AUDIO_BLOCK_SAMPLES * 10u)
+            next_ticks += step_ticks;
+        const u64 now = mach_absolute_time();
+        if (now > next_ticks + step_ticks * 4u)
+            next_ticks = now;
+        if (next_ticks > now)
+            mach_wait_until(next_ticks);
+    }
+#else
+    while (s_mix_thread_running) {
+        audio_mix_one_block();
+        audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
+        audio_notify_event_queues();
+
+        u32 queued = audio_backend_queued_samples();
+        if (queued > CELL_AUDIO_BLOCK_SAMPLES * 4) {
+            usleep(5000);
+        } else {
+            usleep(2000);
+        }
+    }
+#endif
+
+    printf("[cellAudio] Mixing thread stopped\\n");
+    return NULL;
+}
+#endif""",
+)
+
+replace(
+    vcompact,
+    """    plan->guest_user = guest_user;
+    for (u32 attr = 0; attr < RSX_DSP_NUM_VERTEX_ATTR; attr++) {
+        rsx_vertex_fetch_attr* fetch = &plan->attr[attr];""",
+    """    plan->guest_user = guest_user;
+    for (u32 slot = 0; slot < plan->layout.count; slot++) {
+        const u32 attr = plan->layout.attrs[slot];
+        rsx_vertex_fetch_attr* fetch = &plan->attr[attr];""",
+)
+
+replace(
+    engine,
+    """        if (e->handle && e->last_hash_frame != g.frames) {""",
+    """        if (e->handle && e->last_hash_frame != g.frames &&
+            (location != RSX_LOCATION_LOCAL || span <= 16384u ||
+             (u32)(g.frames - e->last_hash_frame) >= 4u)) {""",
+)
+replace(
+    engine,
+    """            e->last_hash_frame = g.frames - 1u;
+            e->last_full_frame = g.frames - ENG_TEXHASH_FULL_EVERY;   /* hash it all */""",
+    """            e->last_hash_frame = g.frames - 4u;
+            e->last_full_frame = g.frames - ENG_TEXHASH_FULL_EVERY;   /* hash it all */""",
+)
+replace(
+    engine,
+    """    if (allow_remap && dc.n_refs > 1) {
+        u32 unique = dc.n_refs;""",
+    """    if (allow_remap && dc.n_refs > 1 && (dc.n_idx || dc.n_arr > 1)) {
+        u32 unique = dc.n_refs;""",
+)
+
+replace(
+    backend,
+    """    for (u32 i = 0; i < s_eng_samp_count; i++)
+        if (s_eng_samp[i].key == key) return (int)i;""",
+    """    if (s_eng_samp_mru_slot >= 0 && s_eng_samp_mru_key == key)
+        return s_eng_samp_mru_slot;
+    for (u32 i = 0; i < s_eng_samp_count; i++)
+        if (s_eng_samp[i].key == key) {
+            s_eng_samp_mru_key = key;
+            s_eng_samp_mru_slot = (int)i;
+            return (int)i;
+        }""",
+)
+replace(
+    backend,
+    """    s_eng_pipe_count = s_eng_func_count = s_eng_samp_count = s_eng_view_count = 0;""",
+    """    s_eng_pipe_count = s_eng_func_count = s_eng_samp_count = s_eng_view_count = 0;
+    s_eng_samp_mru_slot = -1;
+    s_eng_last_vs_cb_bytes = 0;
+    s_eng_last_vs_cb_serial = 0;
+    s_eng_last_ps_cb_bytes = 0;""",
+)
+replace(
+    backend,
+    """static void eng_bind_ps_constants(void* user, const void* data, u32 bytes)
+{
+    (void)user;
+    if (!eng_stage_copy(data, bytes, &s_eng_pending.ps_cb_off)) bytes = 0;
+    s_eng_pending.ps_cb_bytes = bytes;
+}""",
+    """static void eng_bind_ps_constants(void* user, const void* data, u32 bytes)
+{
+    (void)user;
+    if (bytes && bytes == s_eng_last_ps_cb_bytes &&
+        (u64)s_eng_last_ps_cb_off + bytes <= s_eng_stage_used &&
+        memcmp(data, s_eng_stage + s_eng_last_ps_cb_off, bytes) == 0) {
+        s_eng_pending.ps_cb_off = s_eng_last_ps_cb_off;
+        s_eng_pending.ps_cb_bytes = bytes;
+        return;
+    }
+    if (!eng_stage_copy(data, bytes, &s_eng_pending.ps_cb_off)) bytes = 0;
+    s_eng_pending.ps_cb_bytes = bytes;
+    if (bytes) {
+        s_eng_last_ps_cb_off = s_eng_pending.ps_cb_off;
+        s_eng_last_ps_cb_bytes = bytes;
+    }
+}""",
 )

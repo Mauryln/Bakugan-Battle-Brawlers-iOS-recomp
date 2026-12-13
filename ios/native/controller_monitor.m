@@ -1,4 +1,5 @@
 #import "controller_monitor.h"
+#import <CoreHaptics/CoreHaptics.h>
 #import <GameController/GameController.h>
 #include <math.h>
 #include <os/lock.h>
@@ -204,12 +205,166 @@ int bakugan_ios_gc_poll_motion(uint32_t port_no, float g[3], float u[3], float r
     });
 }
 
+static GCController* s_rumble_ctrl[4];
+static CHHapticEngine* s_rumble_engine[4];
+static id<CHHapticPatternPlayer> s_rumble_player[4];
+static uint16_t s_rumble_lo[4];
+static uint16_t s_rumble_hi[4];
+static uint8_t s_rumble_active[4];
+static uint8_t s_rumble_restart[4];
+static os_unfair_lock s_rumble_lock = OS_UNFAIR_LOCK_INIT;
+
+static void gc_rumble_clear_slot(uint32_t i) {
+    if (s_rumble_player[i]) {
+        [s_rumble_player[i] stopAtTime:CHHapticTimeImmediate error:nil];
+        s_rumble_player[i] = nil;
+    }
+    if (s_rumble_engine[i]) {
+        [s_rumble_engine[i] stopWithCompletionHandler:nil];
+        s_rumble_engine[i] = nil;
+    }
+    s_rumble_ctrl[i] = nil;
+    s_rumble_lo[i] = 0;
+    s_rumble_hi[i] = 0;
+    s_rumble_active[i] = 0;
+    s_rumble_restart[i] = 0;
+}
+
+void bakugan_ios_gc_stop_all_rumble(void) {
+    os_unfair_lock_lock(&s_rumble_lock);
+    for (uint32_t i = 0; i < 4; i++) {
+        gc_rumble_clear_slot(i);
+    }
+    os_unfair_lock_unlock(&s_rumble_lock);
+}
+
+int bakugan_ios_gc_set_rumble(uint32_t port_no, uint16_t lo, uint16_t hi, void* userdata) {
+    (void)userdata;
+    if (port_no >= 4) return 0;
+
+    os_unfair_lock_lock(&s_gc_lock);
+    GCController* ctrl = s_gc_ports[port_no];
+    os_unfair_lock_unlock(&s_gc_lock);
+
+    if (!ctrl) {
+        os_unfair_lock_lock(&s_rumble_lock);
+        if (s_rumble_ctrl[port_no] || s_rumble_engine[port_no]) {
+            gc_rumble_clear_slot(port_no);
+        }
+        os_unfair_lock_unlock(&s_rumble_lock);
+        return 0;
+    }
+    if (!ctrl.haptics) {
+        os_unfair_lock_lock(&s_rumble_lock);
+        if (s_rumble_ctrl[port_no] || s_rumble_engine[port_no]) {
+            gc_rumble_clear_slot(port_no);
+        }
+        os_unfair_lock_unlock(&s_rumble_lock);
+        return 1;
+    }
+
+    os_unfair_lock_lock(&s_rumble_lock);
+    if (s_rumble_ctrl[port_no] == ctrl &&
+        s_rumble_lo[port_no] == lo &&
+        s_rumble_hi[port_no] == hi &&
+        !s_rumble_restart[port_no]) {
+        os_unfair_lock_unlock(&s_rumble_lock);
+        return 1;
+    }
+    @autoreleasepool {
+        if (s_rumble_ctrl[port_no] != ctrl) {
+            gc_rumble_clear_slot(port_no);
+            s_rumble_ctrl[port_no] = ctrl;
+        }
+        const float lo_f = (float)lo / 65535.0f;
+        const float hi_f = (float)hi / 65535.0f;
+        const float intensity = (lo_f > hi_f) ? lo_f : hi_f;
+        if (intensity <= 0.001f) {
+            if (s_rumble_player[port_no] && s_rumble_active[port_no]) {
+                [s_rumble_player[port_no] stopAtTime:CHHapticTimeImmediate error:nil];
+            }
+            s_rumble_active[port_no] = 0;
+            s_rumble_lo[port_no] = 0;
+            s_rumble_hi[port_no] = 0;
+            os_unfair_lock_unlock(&s_rumble_lock);
+            return 1;
+        }
+        if (!s_rumble_engine[port_no]) {
+            CHHapticEngine* eng = [ctrl.haptics createEngineWithLocality:GCHapticsLocalityDefault];
+            if (!eng) {
+                os_unfair_lock_unlock(&s_rumble_lock);
+                return 1;
+            }
+            eng.playsHapticsOnly = YES;
+            eng.resetHandler = ^{
+                os_unfair_lock_lock(&s_rumble_lock);
+                s_rumble_restart[port_no] = 1;
+                os_unfair_lock_unlock(&s_rumble_lock);
+            };
+            eng.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
+                (void)reason;
+                os_unfair_lock_lock(&s_rumble_lock);
+                s_rumble_restart[port_no] = 1;
+                os_unfair_lock_unlock(&s_rumble_lock);
+            };
+            s_rumble_engine[port_no] = eng;
+            s_rumble_restart[port_no] = 1;
+        }
+        if (s_rumble_restart[port_no]) {
+            NSError* err = nil;
+            if (![s_rumble_engine[port_no] startAndReturnError:&err]) {
+                os_unfair_lock_unlock(&s_rumble_lock);
+                return 1;
+            }
+            s_rumble_restart[port_no] = 0;
+            s_rumble_active[port_no] = 0;
+        }
+        if (!s_rumble_player[port_no]) {
+            CHHapticEventParameter* p_int = [[CHHapticEventParameter alloc]
+                initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.0f];
+            CHHapticEventParameter* p_shp = [[CHHapticEventParameter alloc]
+                initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.4f];
+            CHHapticEvent* ev = [[CHHapticEvent alloc]
+                initWithEventType:CHHapticEventTypeHapticContinuous
+                       parameters:@[p_int, p_shp]
+                     relativeTime:0
+                         duration:GCHapticDurationInfinite];
+            CHHapticPattern* pat = [[CHHapticPattern alloc]
+                initWithEvents:@[ev] parameters:@[] error:nil];
+            s_rumble_player[port_no] = pat
+                ? [s_rumble_engine[port_no] createPlayerWithPattern:pat error:nil]
+                : nil;
+        }
+        if (s_rumble_player[port_no]) {
+            if (!s_rumble_active[port_no]) {
+                if ([s_rumble_player[port_no] startAtTime:CHHapticTimeImmediate error:nil]) {
+                    s_rumble_active[port_no] = 1;
+                }
+            }
+            const float sharp = (hi_f > lo_f) ? 0.85f : 0.25f;
+            CHHapticDynamicParameter* dp_int = [[CHHapticDynamicParameter alloc]
+                initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl
+                              value:intensity relativeTime:0];
+            CHHapticDynamicParameter* dp_shp = [[CHHapticDynamicParameter alloc]
+                initWithParameterID:CHHapticDynamicParameterIDHapticSharpnessControl
+                              value:sharp relativeTime:0];
+            [s_rumble_player[port_no] sendParameters:@[dp_int, dp_shp]
+                                              atTime:CHHapticTimeImmediate error:nil];
+            s_rumble_lo[port_no] = lo;
+            s_rumble_hi[port_no] = hi;
+        }
+    }
+    os_unfair_lock_unlock(&s_rumble_lock);
+    return 1;
+}
+
 - (void)refresh
 {
     NSArray<GCController*>* list = GCController.controllers;
     NSInteger count = 0;
     GCController* primary = nil;
 
+    bakugan_ios_gc_stop_all_rumble();
     os_unfair_lock_lock(&s_gc_lock);
     for (uint32_t i = 0; i < GC_MAX_PORTS; i++) {
         s_gc_ports[i] = nil;

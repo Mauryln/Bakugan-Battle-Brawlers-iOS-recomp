@@ -8,9 +8,14 @@
 #include <string>
 
 #include "input_bridge.h"
+#include <cstdint>
 
 extern "C" int bakugan_ios_run_guest(int argc, char** argv);
 extern "C" void bakugan_metal_attach_layer(void* layer);
+extern "C" int bakugan_ios_gc_set_rumble(uint32_t port_no, uint16_t lo, uint16_t hi, void* userdata);
+extern "C" void bakugan_ios_gc_stop_all_rumble(void);
+typedef int (*ps3_host_pad_actuator)(uint32_t port_no, uint16_t lo, uint16_t hi, void* userdata);
+extern "C" void ps3_pad_set_host_actuator(ps3_host_pad_actuator actuator, void* userdata);
 
 namespace {
 std::atomic<bool> foreground{true};
@@ -40,17 +45,23 @@ extern "C" int bakugan_ios_start_guest(void* layer, const char* elf, const char*
     setenv("RSX_ACCUM_FRAME", "1", 1);
     setenv("GCM_FULL_FRAMES", "1", 1);
     bakugan_metal_attach_layer(layer);
+    ps3_pad_set_host_actuator(bakugan_ios_gc_set_rumble, nullptr);
 
     char name[] = "BakuganMetal";
     char option[] = "--game";
     std::string path(elf);
     char* argv[] = {name, option, path.data(), nullptr};
     const int status = bakugan_ios_run_guest(3, argv);
+    bakugan_ios_gc_stop_all_rumble();
+    ps3_pad_set_host_actuator(nullptr, nullptr);
     bakugan_metal_attach_layer(nullptr);
     return status;
 }
 
-extern "C" void bakugan_ios_set_foreground(int active) { foreground.store(active != 0); }
+extern "C" void bakugan_ios_set_foreground(int active) {
+    foreground.store(active != 0);
+    if (!active) bakugan_ios_gc_stop_all_rumble();
+}
 extern "C" int bakugan_ios_in_foreground(void) { return foreground.load(); }
 
 // Native controllers use the runtime's SDL cellPad path. Windows-specific

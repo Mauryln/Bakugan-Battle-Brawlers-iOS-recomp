@@ -40,7 +40,7 @@ if(BAKUGAN_PORT_DIR)
     target_compile_definitions(BakuganMetal PRIVATE BAKUGAN_HAS_GUEST=1)
     target_compile_options(BakuganMetal PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
     set_target_properties(BakuganMetal PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
-    target_link_libraries(BakuganMetal PRIVATE "-framework AVFoundation" "-framework CoreMotion" "-framework GameController")
+    target_link_libraries(BakuganMetal PRIVATE "-framework AVFoundation" "-framework CoreHaptics" "-framework CoreMotion" "-framework GameController")
     # Static SPU registration uses constructors without symbol references.
     target_link_libraries(BakuganMetal PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,BakuganRecomp>")
 else()
