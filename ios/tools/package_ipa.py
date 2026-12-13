@@ -102,6 +102,28 @@ def install_app_icons(app: Path) -> None:
             write_png_rgba(app / name, size, render_fallback_icon(size))
 
 
+def install_bundled_packs(app: Path) -> None:
+    hd_src = Path(os.environ["BAKUGAN_BUNDLE_HD_DIR"]) if os.environ.get("BAKUGAN_BUNDLE_HD_DIR") else None
+    if hd_src and hd_src.is_dir():
+        dst = app / "hd_textures"
+        dst.mkdir(parents=True, exist_ok=True)
+        for f in sorted(hd_src.iterdir()):
+            if f.is_file() and f.suffix.lower() in (".dds", ".hdp", ".png"):
+                shutil.copy2(f, dst / f.name)
+
+    bp_src = Path(os.environ["BAKUGAN_BUNDLE_PROMPTS_DIR"]) if os.environ.get("BAKUGAN_BUNDLE_PROMPTS_DIR") else None
+    if bp_src and bp_src.is_dir():
+        for style in ("xbox", "nintendo"):
+            sdir = bp_src / style
+            if not sdir.is_dir():
+                continue
+            dst = app / "button_prompts" / style
+            dst.mkdir(parents=True, exist_ok=True)
+            for f in sorted(sdir.iterdir()):
+                if f.is_file() and f.suffix.lower() in (".png", ".hdp"):
+                    shutil.copy2(f, dst / f.name)
+
+
 def verify_device_executable(path):
     with path.open("rb") as binary:
         magic, cpu, _, kind, count, *_ = struct.unpack("<8I", binary.read(32))
@@ -125,13 +147,16 @@ with (app / "Info.plist").open("rb") as plist:
     executable = plistlib.load(plist)["CFBundleExecutable"]
 verify_device_executable(app / executable)
 install_app_icons(app)
+install_bundled_packs(app)
 
+UNCOMPRESSED_SUFFIXES = {".dds", ".hdp", ".png"}
 with tempfile.TemporaryDirectory(dir=output.parent) as staging:
     archive = Path(staging) / output.name
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as bundle:
         for source in sorted(app.rglob("*")):
             if source.is_file():
-                bundle.write(source, Path("Payload") / app.name / source.relative_to(app))
+                ctype = zipfile.ZIP_STORED if source.suffix.lower() in UNCOMPRESSED_SUFFIXES else zipfile.ZIP_DEFLATED
+                bundle.write(source, Path("Payload") / app.name / source.relative_to(app), compress_type=ctype)
     with zipfile.ZipFile(archive) as bundle:
         if damaged := bundle.testzip():
             raise ValueError(f"Corrupt IPA entry: {damaged}")

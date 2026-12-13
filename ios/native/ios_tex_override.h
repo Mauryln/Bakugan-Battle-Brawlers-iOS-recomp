@@ -13,7 +13,8 @@ enum {
     BAKUGAN_PROMPT_NINTENDO = 2,
 };
 
-void bakugan_ios_tex_override_init(const char* docs_dir, int hd_enabled, int prompt_style);
+void bakugan_ios_tex_override_init(const char* docs_dir, const char* bundle_dir,
+                                   int hd_enabled, int prompt_style);
 void bakugan_ios_set_button_prompts(int style);
 int  bakugan_ios_get_button_prompts(void);
 void bakugan_ios_tex_override_stats(unsigned* hd_files,

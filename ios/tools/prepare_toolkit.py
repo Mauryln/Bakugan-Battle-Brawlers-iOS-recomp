@@ -237,6 +237,9 @@ replace(
 #include <TargetConditionals.h>
 
 #if TARGET_OS_IPHONE
+extern int bakugan_ios_gc_poll(uint32_t port_no, uint16_t* buttons,
+                               uint8_t* lx, uint8_t* ly, uint8_t* rx, uint8_t* ry,
+                               uint8_t* l2, uint8_t* r2);
 static atomic_uint s_ios_touch_buttons;
 static atomic_uint s_ios_touch_sticks = 0x80808080u;
 static atomic_uint_least64_t s_ios_touch_sensors;
@@ -284,6 +287,107 @@ void bakugan_ios_touch_reset(void)
 }
 #endif
 """,
+)
+replace(
+    pad,
+    """static void pad_poll_sdl2(void)
+{
+    SDL_GameControllerUpdate();
+
+    for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
+        if (!s_sdl_controllers[i]) {
+            /* Try to open newly connected controllers */
+            if (SDL_IsGameController(i)) {
+                s_sdl_controllers[i] = SDL_GameControllerOpen(i);
+            }
+        }
+
+        SDL_GameController* gc = s_sdl_controllers[i];
+        if (!gc || !SDL_GameControllerGetAttached(gc)) {
+            s_host_state[i].connected = 0;
+            if (gc) {
+                SDL_GameControllerClose(gc);
+                s_sdl_controllers[i] = NULL;
+            }
+            memset(&s_rumble[i], 0, sizeof s_rumble[i]);
+            continue;
+        }""",
+    """static void pad_poll_sdl2(void)
+{
+#if TARGET_OS_IPHONE
+    static int s_gc_prev_conn[PAD_MAX_HOST_PORTS];
+    for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
+        u16 btns = 0;
+        u8 lx = 128, ly = 128, rx = 128, ry = 128, l2 = 0, r2 = 0;
+        if (!bakugan_ios_gc_poll((uint32_t)i, &btns, &lx, &ly, &rx, &ry, &l2, &r2)) {
+            if (s_gc_prev_conn[i]) {
+                s_gc_prev_conn[i] = 0;
+                fprintf(stderr, "[cellPad] physical controller disconnected from port %d\\n", i);
+            }
+            memset(&s_host_state[i], 0, sizeof s_host_state[i]);
+            s_host_state[i].analog_lx = 128;
+            s_host_state[i].analog_ly = 128;
+            s_host_state[i].analog_rx = 128;
+            s_host_state[i].analog_ry = 128;
+            continue;
+        }
+        if (!s_gc_prev_conn[i]) {
+            s_gc_prev_conn[i] = 1;
+            fprintf(stderr, "[cellPad] physical controller active on port %d (J%d)\\n", i, i + 1);
+        }
+        s_host_state[i].connected      = 1;
+        s_host_state[i].buttons        = btns;
+        s_host_state[i].analog_lx      = lx;
+        s_host_state[i].analog_ly      = ly;
+        s_host_state[i].analog_rx      = rx;
+        s_host_state[i].analog_ry      = ry;
+        s_host_state[i].trigger_l2     = l2;
+        s_host_state[i].trigger_r2     = r2;
+        s_host_state[i].press_up       = (btns & CELL_PAD_CTRL_UP)       ? 255 : 0;
+        s_host_state[i].press_down     = (btns & CELL_PAD_CTRL_DOWN)     ? 255 : 0;
+        s_host_state[i].press_left     = (btns & CELL_PAD_CTRL_LEFT)     ? 255 : 0;
+        s_host_state[i].press_right    = (btns & CELL_PAD_CTRL_RIGHT)    ? 255 : 0;
+        s_host_state[i].press_triangle = (btns & CELL_PAD_CTRL_TRIANGLE) ? 255 : 0;
+        s_host_state[i].press_circle   = (btns & CELL_PAD_CTRL_CIRCLE)   ? 255 : 0;
+        s_host_state[i].press_cross    = (btns & CELL_PAD_CTRL_CROSS)    ? 255 : 0;
+        s_host_state[i].press_square   = (btns & CELL_PAD_CTRL_SQUARE)   ? 255 : 0;
+        s_host_state[i].press_l1       = (btns & CELL_PAD_CTRL_L1)       ? 255 : 0;
+        s_host_state[i].press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
+    }
+    return;
+#endif
+    SDL_GameControllerUpdate();
+
+    for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
+        if (!s_sdl_controllers[i]) {
+            /* Try to open newly connected controllers */
+            if (SDL_IsGameController(i)) {
+                s_sdl_controllers[i] = SDL_GameControllerOpen(i);
+            }
+        }
+
+        SDL_GameController* gc = s_sdl_controllers[i];
+        if (!gc || !SDL_GameControllerGetAttached(gc)) {
+            s_host_state[i].connected = 0;
+            if (gc) {
+                SDL_GameControllerClose(gc);
+                s_sdl_controllers[i] = NULL;
+            }
+            memset(&s_rumble[i], 0, sizeof s_rumble[i]);
+            continue;
+        }""",
+)
+replace(
+    pad,
+    """    /* Open any controllers already connected */
+    int num = SDL_NumJoysticks();
+    for (int i = 0; i < num && i < PAD_MAX_HOST_PORTS; i++) {""",
+    """#if TARGET_OS_IPHONE
+    return;
+#endif
+    /* Open any controllers already connected */
+    int num = SDL_NumJoysticks();
+    for (int i = 0; i < num && i < PAD_MAX_HOST_PORTS; i++) {""",
 )
 replace(
     pad,
@@ -1061,15 +1165,6 @@ static void eng_encode_and_commit(id<MTLTexture> present_dst)
             } else {
 #if TARGET_OS_IPHONE
                 eng_post_options();
-                u32 tw = (u32)[present_dst width], th = (u32)[present_dst height];
-                if (s_eng_upscale) {
-                    const u32 ow = __atomic_load_n(&s_ios_out_w, __ATOMIC_RELAXED);
-                    const u32 oh = __atomic_load_n(&s_ios_out_h, __ATOMIC_RELAXED);
-                    if (ow > tw && oh > th) { tw = ow; th = oh; }
-                }
-                if (tw && th &&
-                    ((u32)s_layer.drawableSize.width != tw || (u32)s_layer.drawableSize.height != th))
-                    s_layer.drawableSize = CGSizeMake((CGFloat)tw, (CGFloat)th);
 #endif
                 drawable = [s_layer nextDrawable];""",
 )
@@ -1296,6 +1391,852 @@ replace(
                 }
 #endif
                 (void)_unused;""",
+)
+replace(
+    engine,
+    """    eng_pipeline pipelines[ENG_MAX_PIPELINES];
+    u32 n_pipelines;
+    eng_display_buffer display_buffers[8];""",
+    """    eng_pipeline pipelines[ENG_MAX_PIPELINES];
+    u32 n_pipelines;
+    u16 pipe_ht[16384];
+    u16 tex_ht[4096];
+    eng_display_buffer display_buffers[8];""",
+)
+replace(
+    engine,
+    """static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+                            u32 levels, u32 pitch, int cube, u32 remap, u32 depth)
+{
+    if (!w || !h || w > ENG_MAX_TEX_DIM || h > ENG_MAX_TEX_DIM) return 0;
+    if (!depth) depth = 1;
+    const u32 span = depth > 1 ? eng_texture_span_3d(fmt, w, h, depth, levels, pitch)
+                               : eng_texture_span(fmt, w, h, levels, pitch, cube);
+    if (!span) return 0;
+
+    for (u32 i = 0; i < g.n_textures; i++) {
+        eng_texture* e = &g.textures[i];
+        if (e->location != location || e->offset != offset ||
+            e->format != fmt || e->width != w || e->height != h ||
+            e->pitch != pitch || e->remap != remap ||
+            e->cubemap != (u32)(cube != 0) || e->depth != depth)
+            continue;""",
+    """static u32 eng_tex_hash_pos(u32 location, u32 offset)
+{
+    u64 x = ((u64)location * 0x9E3779B97F4A7C15ULL) ^ (u64)offset;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    return (u32)(x >> 52);
+}
+
+static void eng_tex_ht_rebuild(void)
+{
+    memset(g.tex_ht, 0, sizeof g.tex_ht);
+    for (u32 i = 0; i < g.n_textures; i++) {
+        u32 pos = eng_tex_hash_pos(g.textures[i].location, g.textures[i].offset);
+        while (g.tex_ht[pos]) pos = (pos + 1u) & 4095u;
+        g.tex_ht[pos] = (u16)(i + 1u);
+    }
+}
+
+static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+                            u32 levels, u32 pitch, int cube, u32 remap, u32 depth)
+{
+    if (!w || !h || w > ENG_MAX_TEX_DIM || h > ENG_MAX_TEX_DIM) return 0;
+    if (!depth) depth = 1;
+    const u32 span = depth > 1 ? eng_texture_span_3d(fmt, w, h, depth, levels, pitch)
+                               : eng_texture_span(fmt, w, h, levels, pitch, cube);
+    if (!span) return 0;
+
+    u32 ht_slot = eng_tex_hash_pos(location, offset);
+    for (;;) {
+        const u16 idx1 = g.tex_ht[ht_slot];
+        if (!idx1) break;
+        eng_texture* e = &g.textures[idx1 - 1u];
+        if (e->location != location || e->offset != offset ||
+            e->format != fmt || e->width != w || e->height != h ||
+            e->pitch != pitch || e->remap != remap ||
+            e->cubemap != (u32)(cube != 0) || e->depth != depth) {
+            ht_slot = (ht_slot + 1u) & 4095u;
+            continue;
+        }""",
+)
+replace(
+    engine,
+    """    if (e.handle && evicted) g.be->texture_release(g.be->user, evicted);
+    if (e.handle || !evicted) g.textures[index] = e;
+    return e.handle;""",
+    """    if (e.handle && evicted) g.be->texture_release(g.be->user, evicted);
+    if (e.handle || !evicted) {
+        g.textures[index] = e;
+        if (evicted) eng_tex_ht_rebuild();
+        else g.tex_ht[ht_slot] = (u16)(index + 1u);
+    }
+    return e.handle;""",
+)
+replace(
+    engine,
+    """static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+                            const rsx_be_render_state* rs,
+                            rsx_be_format rt_fmt, u32 rt_count, int* out_fixed,
+                            u32* out_tex_used, u64* out_fp_hash)
+{
+    *out_fixed = 1;
+    *out_tex_used = 0;
+    *out_fp_hash = 0;
+    const u8* vp_uc = NULL;
+    const u8* fp_uc = NULL;
+    u32 vp_instrs = 0, fp_size = 0;
+    /* No resident program pair means the built-in one; see kEngFixedVS. */
+    const int fixed = !eng_guest_programs(&vp_uc, &vp_instrs, &fp_uc, &fp_size);
+
+    const u32 fp_ctrl  = rsx_dsp_shader_control(&g.rsx);
+    const u32 srgb_output = !fixed && rsx_fp_srgb_output_enabled(
+        rsx_dsp_reg(&g.rsx, 0x1FECu), fp_ctrl,
+        rsx_dsp_reg(&g.rsx, 0x0208u) & 0x1Fu);
+    const u32 cube_mask = eng_cube_mask();
+    const u32 vol_mask = eng_volume_mask();
+    const u32 vtex_mask = eng_vtex_mask();
+    rsx_fp_shadow_desc shadow[RSX_DSP_NUM_TEXTURES] = {{0}};
+    u32 shadow_mask = 0;
+    const u32 sampled_units = fixed ? 0 : rsx_fp_texture_units(fp_uc, fp_size);
+    for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++) {
+        if (!(sampled_units & (1u << u))) continue;
+        rsx_dsp_texture t;
+        rsx_dsp_get_texture(&g.rsx, u, &t);
+        rsx_fp_shadow_desc_from_texture(&shadow[u], t.format, t.dimension,
+            t.cubemap, t.mipmaps, t.filter, t.wrap, t.control0);
+        if (shadow[u].enabled) shadow_mask |= 1u << u;
+    }
+    u8 gamma_masks[RSX_DSP_NUM_TEXTURES] = {0};
+    if (!fixed) for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u) {
+        rsx_dsp_texture t; rsx_dsp_get_texture(&g.rsx, u, &t);
+        if (t.enabled) gamma_masks[u] = rsx_texture_gamma_mask(t.format, t.remap, t.filter, t.wrap);
+    }
+    const u32 gamma_units = fixed ? 0 : rsx_fp_texture_gamma_units(fp_uc, fp_size, gamma_masks);
+    for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u)
+        if (!(gamma_units & (1u << u))) gamma_masks[u] = 0;
+    /* Texture sign expansion: SET_TEXTURE_ADDRESS's UNSIGNED_REMAP_BIASED
+     * asks that every fetch come back re-centred to -1..1. Same rule as
+     * gamma: only units the program samples count. */
+    u8 expand_masks[RSX_DSP_NUM_TEXTURES] = {0};
+    if (!fixed) for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u) {
+        rsx_dsp_texture t; rsx_dsp_get_texture(&g.rsx, u, &t);
+        if (t.enabled) expand_masks[u] = rsx_texture_expand_mask(t.format, t.remap, t.filter, t.wrap);
+    }
+    const u32 expand_units = fixed ? 0 : rsx_fp_texture_expand_units(fp_uc, fp_size, expand_masks);
+    for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u)
+        if (!(expand_units & (1u << u))) expand_masks[u] = 0;
+
+    u32 unnorm_dim[RSX_DSP_NUM_TEXTURES][2];
+    /* Shadow helpers normalize against the bound resource themselves. Only
+     * sampled ordinary UN units need baked dimensions or cache identity. */
+    const u32 unnorm_mask = eng_unnorm_units(unnorm_dim) &
+        (fixed ? 0xFFFFu : sampled_units) & ~shadow_mask;
+    for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++)
+        if (!(unnorm_mask & (1u << u)))
+            unnorm_dim[u][0] = unnorm_dim[u][1] = 0;
+
+    memset(&g.fp_constants, 0, sizeof g.fp_constants);
+    if (!fixed && rsx_fp_collect_constants(fp_uc, fp_size, &g.fp_constants) < 0)
+        return 0;
+
+    /* Identity: the vertex program's own bytes, the fragment program's
+     * STRUCTURE (its inline constants are hoisted into the buffered block, so
+     * a constant change must not be a new pipeline), the export-width bit of
+     * SHADER_CONTROL, the cube and vertex-texture masks, the input layout,
+     * and the structural render state. */
+    u64 key = 1469598103934665603ull;
+    if (fixed) {
+        static const u32 fixed_tag = 0x4E464958u;   /* "XIFN" */
+        key = eng_fnv1a(&fixed_tag, sizeof fixed_tag, key);
+    } else {
+        key = eng_fnv1a(vp_uc, vp_instrs * 16u, key);
+        key = rsx_fp_structural_hash(fp_uc, fp_size, key);
+        if (!key) return 0;
+        const u32 fp_ctrl_key = fp_ctrl & 0x4Eu; /* colour width and fragment depth export */
+        key = eng_fnv1a(&fp_ctrl_key, sizeof fp_ctrl_key, key);
+        if (srgb_output) key = eng_fnv1a(&srgb_output, sizeof srgb_output, key);
+        if (gamma_units) key = eng_fnv1a(gamma_masks, sizeof gamma_masks, key);
+        if (expand_units) key = eng_fnv1a(expand_masks, sizeof expand_masks, key);
+        key = eng_fnv1a(&cube_mask, sizeof cube_mask, key);
+        if (vol_mask) key = eng_fnv1a(&vol_mask, sizeof vol_mask, key);
+        if (shadow_mask) {
+            key = eng_fnv1a(&shadow_mask, sizeof shadow_mask, key);
+            key = eng_fnv1a(shadow, sizeof shadow, key);
+        }
+        key = eng_fnv1a(&vtex_mask, sizeof vtex_mask, key);
+        key = eng_fnv1a(&unnorm_mask, sizeof unnorm_mask, key);
+        if (unnorm_mask) key = eng_fnv1a(unnorm_dim, sizeof unnorm_dim, key);
+    }
+    key = eng_fnv1a(&layout->mask, sizeof layout->mask, key);
+    key = eng_fnv1a(&layout->stride, sizeof layout->stride, key);
+    key = eng_fnv1a(&rt_fmt, sizeof rt_fmt, key);
+    /* How many colour attachments the pass will have is pipeline identity:
+     * a host API matches the two against each other. */
+    key = eng_fnv1a(&rt_count, sizeof rt_count, key);
+    key = rsx_draw_engine_hash_render_state(rs, key);
+
+    for (u32 i = 0; i < g.n_pipelines; i++)
+        if (g.pipelines[i].key == key) {
+            *out_fixed = g.pipelines[i].fixed;
+            *out_tex_used = g.pipelines[i].tex_used;
+            *out_fp_hash = g.pipelines[i].fp_hash;
+            return g.pipelines[i].handle;
+        }
+    if (g.n_pipelines >= ENG_MAX_PIPELINES) return 0;""",
+    """typedef struct {
+    const u8* fp_ptr;
+    u32 fp_size;
+    u32 sampled_units;
+    u64 struct_hash;
+    int collect_rc;
+    rsx_fp_constant_block constants;
+    u8 raw[4096];
+} EngFpMetaSlot;
+
+static EngFpMetaSlot s_fp_meta_cache[256];
+static u8  s_vp_cache_raw[8192];
+static u32 s_vp_cache_bytes;
+static u64 s_vp_cache_hash;
+
+static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+                            const rsx_be_render_state* rs,
+                            rsx_be_format rt_fmt, u32 rt_count, int* out_fixed,
+                            u32* out_tex_used, u64* out_fp_hash)
+{
+    *out_fixed = 1;
+    *out_tex_used = 0;
+    *out_fp_hash = 0;
+    const u8* vp_uc = NULL;
+    const u8* fp_uc = NULL;
+    u32 vp_instrs = 0, fp_size = 0;
+    /* No resident program pair means the built-in one; see kEngFixedVS. */
+    const int fixed = !eng_guest_programs(&vp_uc, &vp_instrs, &fp_uc, &fp_size);
+
+    const u32 fp_ctrl  = rsx_dsp_shader_control(&g.rsx);
+    const u32 srgb_output = !fixed && rsx_fp_srgb_output_enabled(
+        rsx_dsp_reg(&g.rsx, 0x1FECu), fp_ctrl,
+        rsx_dsp_reg(&g.rsx, 0x0208u) & 0x1Fu);
+    const u32 cube_mask = eng_cube_mask();
+    const u32 vol_mask = eng_volume_mask();
+    const u32 vtex_mask = eng_vtex_mask();
+    u32 sampled_units = 0;
+    u64 fp_struct_hash = 0;
+    memset(&g.fp_constants, 0, sizeof g.fp_constants);
+    if (!fixed) {
+        if (fp_size <= sizeof(s_fp_meta_cache[0].raw)) {
+            const u32 mslot = ((u32)((uintptr_t)fp_uc >> 4) ^ fp_size) & 255u;
+            EngFpMetaSlot* mc = &s_fp_meta_cache[mslot];
+            if (mc->fp_ptr == fp_uc && mc->fp_size == fp_size &&
+                memcmp(mc->raw, fp_uc, fp_size) == 0) {
+                if (mc->collect_rc < 0 || !mc->struct_hash) return 0;
+                sampled_units = mc->sampled_units;
+                fp_struct_hash = mc->struct_hash;
+                g.fp_constants = mc->constants;
+            } else {
+                sampled_units = rsx_fp_texture_units(fp_uc, fp_size);
+                fp_struct_hash = rsx_fp_structural_hash(fp_uc, fp_size, 1469598103934665603ull);
+                const int rc = rsx_fp_collect_constants(fp_uc, fp_size, &g.fp_constants);
+                mc->fp_ptr = fp_uc;
+                mc->fp_size = fp_size;
+                mc->sampled_units = sampled_units;
+                mc->struct_hash = fp_struct_hash;
+                mc->collect_rc = rc;
+                mc->constants = g.fp_constants;
+                memcpy(mc->raw, fp_uc, fp_size);
+                if (rc < 0 || !fp_struct_hash) return 0;
+            }
+        } else {
+            sampled_units = rsx_fp_texture_units(fp_uc, fp_size);
+            fp_struct_hash = rsx_fp_structural_hash(fp_uc, fp_size, 1469598103934665603ull);
+            if (!fp_struct_hash || rsx_fp_collect_constants(fp_uc, fp_size, &g.fp_constants) < 0)
+                return 0;
+        }
+    }
+
+    rsx_fp_shadow_desc shadow[RSX_DSP_NUM_TEXTURES] = {{0}};
+    u32 shadow_mask = 0;
+    u8 gamma_masks[RSX_DSP_NUM_TEXTURES] = {0};
+    u8 expand_masks[RSX_DSP_NUM_TEXTURES] = {0};
+    int gamma_any = 0, expand_any = 0;
+    for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++) {
+        if (!(sampled_units & (1u << u))) continue;
+        rsx_dsp_texture t;
+        rsx_dsp_get_texture(&g.rsx, u, &t);
+        rsx_fp_shadow_desc_from_texture(&shadow[u], t.format, t.dimension,
+            t.cubemap, t.mipmaps, t.filter, t.wrap, t.control0);
+        if (shadow[u].enabled) shadow_mask |= 1u << u;
+        if (t.enabled) {
+            gamma_masks[u] = rsx_texture_gamma_mask(t.format, t.remap, t.filter, t.wrap);
+            if (gamma_masks[u]) gamma_any = 1;
+            expand_masks[u] = rsx_texture_expand_mask(t.format, t.remap, t.filter, t.wrap);
+            if (expand_masks[u]) expand_any = 1;
+        }
+    }
+    const u32 gamma_units = (!fixed && gamma_any)
+        ? rsx_fp_texture_gamma_units(fp_uc, fp_size, gamma_masks) : 0;
+    if (gamma_units) {
+        for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u)
+            if (!(gamma_units & (1u << u))) gamma_masks[u] = 0;
+    } else if (gamma_any) {
+        memset(gamma_masks, 0, sizeof gamma_masks);
+    }
+    const u32 expand_units = (!fixed && expand_any)
+        ? rsx_fp_texture_expand_units(fp_uc, fp_size, expand_masks) : 0;
+    if (expand_units) {
+        for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u)
+            if (!(expand_units & (1u << u))) expand_masks[u] = 0;
+    } else if (expand_any) {
+        memset(expand_masks, 0, sizeof expand_masks);
+    }
+
+    u32 unnorm_dim[RSX_DSP_NUM_TEXTURES][2];
+    const u32 unnorm_mask = eng_unnorm_units(unnorm_dim) &
+        (fixed ? 0xFFFFu : sampled_units) & ~shadow_mask;
+    for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++)
+        if (!(unnorm_mask & (1u << u)))
+            unnorm_dim[u][0] = unnorm_dim[u][1] = 0;
+
+    u64 key = 1469598103934665603ull;
+    if (fixed) {
+        static const u32 fixed_tag = 0x4E464958u;   /* "XIFN" */
+        key = eng_fnv1a(&fixed_tag, sizeof fixed_tag, key);
+    } else {
+        const u32 vp_bytes = vp_instrs * 16u;
+        u64 vp_hash;
+        if (vp_bytes <= sizeof s_vp_cache_raw && vp_bytes == s_vp_cache_bytes &&
+            memcmp(s_vp_cache_raw, vp_uc, vp_bytes) == 0) {
+            vp_hash = s_vp_cache_hash;
+        } else {
+            vp_hash = eng_fnv1a(vp_uc, vp_bytes, 1469598103934665603ull);
+            if (vp_bytes <= sizeof s_vp_cache_raw) {
+                memcpy(s_vp_cache_raw, vp_uc, vp_bytes);
+                s_vp_cache_bytes = vp_bytes;
+                s_vp_cache_hash = vp_hash;
+            }
+        }
+        key = eng_fnv1a(&vp_hash, sizeof vp_hash, key);
+        key = eng_fnv1a(&fp_struct_hash, sizeof fp_struct_hash, key);
+        const u32 fp_ctrl_key = fp_ctrl & 0x4Eu;
+        key = eng_fnv1a(&fp_ctrl_key, sizeof fp_ctrl_key, key);
+        if (srgb_output) key = eng_fnv1a(&srgb_output, sizeof srgb_output, key);
+        if (gamma_units) key = eng_fnv1a(gamma_masks, sizeof gamma_masks, key);
+        if (expand_units) key = eng_fnv1a(expand_masks, sizeof expand_masks, key);
+        key = eng_fnv1a(&cube_mask, sizeof cube_mask, key);
+        if (vol_mask) key = eng_fnv1a(&vol_mask, sizeof vol_mask, key);
+        if (shadow_mask) {
+            key = eng_fnv1a(&shadow_mask, sizeof shadow_mask, key);
+            key = eng_fnv1a(shadow, sizeof shadow, key);
+        }
+        key = eng_fnv1a(&vtex_mask, sizeof vtex_mask, key);
+        key = eng_fnv1a(&unnorm_mask, sizeof unnorm_mask, key);
+        if (unnorm_mask) key = eng_fnv1a(unnorm_dim, sizeof unnorm_dim, key);
+    }
+    key = eng_fnv1a(&layout->mask, sizeof layout->mask, key);
+    key = eng_fnv1a(&layout->stride, sizeof layout->stride, key);
+    key = eng_fnv1a(&rt_fmt, sizeof rt_fmt, key);
+    key = eng_fnv1a(&rt_count, sizeof rt_count, key);
+    key = rsx_draw_engine_hash_render_state(rs, key);
+
+    u32 pipe_slot = (u32)((key ^ (key >> 32)) & 16383u);
+    for (;;) {
+        const u16 idx1 = g.pipe_ht[pipe_slot];
+        if (!idx1) break;
+        const u32 i = (u32)(idx1 - 1u);
+        if (g.pipelines[i].key == key) {
+            *out_fixed = g.pipelines[i].fixed;
+            *out_tex_used = g.pipelines[i].tex_used;
+            *out_fp_hash = g.pipelines[i].fp_hash;
+            return g.pipelines[i].handle;
+        }
+        pipe_slot = (pipe_slot + 1u) & 16383u;
+    }
+    if (g.n_pipelines >= ENG_MAX_PIPELINES) return 0;""",
+)
+replace(
+    engine,
+    """    *out_tex_used = g.pipelines[g.n_pipelines].tex_used;
+    *out_fp_hash = fp_hash;
+    g.n_pipelines++;
+    *out_fixed = fixed;
+    return handle;""",
+    """    *out_tex_used = g.pipelines[g.n_pipelines].tex_used;
+    *out_fp_hash = fp_hash;
+    g.pipe_ht[pipe_slot] = (u16)(g.n_pipelines + 1u);
+    g.n_pipelines++;
+    *out_fixed = fixed;
+    return handle;""",
+)
+replace(
+    backend,
+    """#define ENG_MAX_OBJECTS  4096
+#define ENG_MAX_PIPES    4096
+#define ENG_MAX_RECORDS  8192""",
+    """#define ENG_MAX_OBJECTS  8192
+#define ENG_MAX_PIPES    4096
+#define ENG_MAX_RECORDS  16384""",
+)
+replace(
+    backend,
+    "static u8* s_eng_stage;\nstatic u32 s_eng_stage_used, s_eng_stage_cap;",
+    """static u8* s_eng_stage;
+static u32 s_eng_stage_used, s_eng_stage_cap;
+static id<MTLBuffer> s_eng_stage_buf[MTL_MAX_INFLIGHT];
+static id<MTLBuffer> s_eng_sync_stage_buf;
+static u32 s_eng_stage_ring_idx;
+static u32 s_eng_last_vs_cb_off, s_eng_last_vs_cb_bytes;""",
+)
+replace(
+    backend,
+    """static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h,
+                              u32 mips, u32 faces, u32 remap, u32 rsx_fmt)
+{
+    (void)user;
+    if (!s_dev || !w || !h) return 0;
+    MTLTextureDescriptor* td = [MTLTextureDescriptor new];""",
+    """static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h,
+                              u32 mips, u32 faces, u32 remap, u32 rsx_fmt)
+{
+    (void)user;
+    if (!s_dev || !w || !h) return 0;
+    @autoreleasepool {
+    MTLTextureDescriptor* td = [MTLTextureDescriptor new];""",
+)
+replace(
+    backend,
+    """    return eng_obj_add([s_dev newTextureWithDescriptor:td]);
+}
+
+static void eng_texture_upload(""",
+    """    return eng_obj_add([s_dev newTextureWithDescriptor:td]);
+    }
+}
+
+static void eng_texture_upload(""",
+)
+replace(
+    backend,
+    """static u32 eng_texture_create_3d(void* user, rsx_be_format fmt, u32 w, u32 h,
+                                 u32 depth, u32 mips, u32 remap, u32 rsx_fmt)
+{
+    (void)user;
+    if (!s_dev || !w || !h || !depth) return 0;
+    MTLTextureDescriptor* td = [MTLTextureDescriptor new];""",
+    """static u32 eng_texture_create_3d(void* user, rsx_be_format fmt, u32 w, u32 h,
+                                 u32 depth, u32 mips, u32 remap, u32 rsx_fmt)
+{
+    (void)user;
+    if (!s_dev || !w || !h || !depth) return 0;
+    @autoreleasepool {
+    MTLTextureDescriptor* td = [MTLTextureDescriptor new];""",
+)
+replace(
+    backend,
+    """    return eng_obj_add([s_dev newTextureWithDescriptor:td]);
+}
+
+static void eng_texture_upload_3d(""",
+    """    return eng_obj_add([s_dev newTextureWithDescriptor:td]);
+    }
+}
+
+static void eng_texture_upload_3d(""",
+)
+replace(
+    backend,
+    """static u32 eng_color_target_create(void* user, rsx_be_format fmt, u32 w, u32 h,
+                                   const void* seed, u32 seed_row_bytes)
+{
+    (void)user;
+    if (!s_dev || !w || !h) return 0;
+    MTLTextureDescriptor* td =""",
+    """static u32 eng_color_target_create(void* user, rsx_be_format fmt, u32 w, u32 h,
+                                   const void* seed, u32 seed_row_bytes)
+{
+    (void)user;
+    if (!s_dev || !w || !h) return 0;
+    @autoreleasepool {
+    MTLTextureDescriptor* td =""",
+)
+replace(
+    backend,
+    """    return eng_obj_add(t);
+}
+
+static u32 eng_surface_view""",
+    """    return eng_obj_add(t);
+    }
+}
+
+static u32 eng_surface_view""",
+)
+replace(
+    backend,
+    """static u32 eng_surface_view(void* user, u32 surface, u32 remap, u32 rsx_format)
+{
+    (void)user;
+    id<MTLTexture> t = eng_obj(surface);
+    if (!t) return 0;
+    for (u32 i = 0; i < s_eng_view_count; i++)""",
+    """static u32 eng_surface_view(void* user, u32 surface, u32 remap, u32 rsx_format)
+{
+    (void)user;
+    id<MTLTexture> t = eng_obj(surface);
+    if (!t) return 0;
+    @autoreleasepool {
+    for (u32 i = 0; i < s_eng_view_count; i++)""",
+)
+replace(
+    backend,
+    """    s_eng_view_count++;
+    return handle;
+}
+
+/* Allocate now, copy in command order.""",
+    """    s_eng_view_count++;
+    return handle;
+    }
+}
+
+/* Allocate now, copy in command order.""",
+)
+replace(
+    backend,
+    """static u32 eng_color_snapshot(void* user, u32 surface)
+{
+    (void)user;
+    id<MTLTexture> src = eng_obj(surface);
+    if (!src || [src textureType] != MTLTextureType2D || [src sampleCount] != 1 ||
+        s_eng_rec_count >= ENG_MAX_RECORDS) { s_eng_dropped++; return 0; }
+    MTLTextureDescriptor* td =""",
+    """static u32 eng_color_snapshot(void* user, u32 surface)
+{
+    (void)user;
+    id<MTLTexture> src = eng_obj(surface);
+    if (!src || [src textureType] != MTLTextureType2D || [src sampleCount] != 1 ||
+        s_eng_rec_count >= ENG_MAX_RECORDS) { s_eng_dropped++; return 0; }
+    @autoreleasepool {
+    MTLTextureDescriptor* td =""",
+)
+replace(
+    backend,
+    """    r->resolve_dst = copy;
+    return copy;
+}
+
+static u32 eng_depth_target_create""",
+    """    r->resolve_dst = copy;
+    return copy;
+    }
+}
+
+static u32 eng_depth_target_create""",
+)
+replace(
+    backend,
+    """static u32 eng_depth_target_create(void* user, u32 w, u32 h)
+{
+    (void)user;
+    if (!s_dev || !w || !h) return 0;
+    MTLTextureDescriptor* td =""",
+    """static u32 eng_depth_target_create(void* user, u32 w, u32 h)
+{
+    (void)user;
+    if (!s_dev || !w || !h) return 0;
+    @autoreleasepool {
+    MTLTextureDescriptor* td =""",
+)
+replace(
+    backend,
+    """    td.storageMode = MTLStorageModePrivate;
+    return eng_obj_add([s_dev newTextureWithDescriptor:td]);
+}""",
+    """    td.storageMode = MTLStorageModePrivate;
+    return eng_obj_add([s_dev newTextureWithDescriptor:td]);
+    }
+}""",
+)
+replace(
+    backend,
+    """static u32 eng_depth_snapshot(void* user, u32 depth, u32 w, u32 h)
+{
+    (void)user;
+    if (!eng_obj(depth) || !s_eng_helper_lib) return 0;
+    if (s_eng_rec_count >= ENG_MAX_RECORDS) { s_eng_dropped++; return 0; }
+    if (!s_eng_depth_pso) {""",
+    """static u32 eng_depth_snapshot(void* user, u32 depth, u32 w, u32 h)
+{
+    (void)user;
+    if (!eng_obj(depth) || !s_eng_helper_lib) return 0;
+    if (s_eng_rec_count >= ENG_MAX_RECORDS) { s_eng_dropped++; return 0; }
+    @autoreleasepool {
+    if (!s_eng_depth_pso) {""",
+)
+replace(
+    backend,
+    """    r->resolve_dst = dst;
+    return dst;
+}
+
+/* ---- pipelines ----------------------------------------------------------- */""",
+    """    r->resolve_dst = dst;
+    return dst;
+    }
+}
+
+/* ---- pipelines ----------------------------------------------------------- */""",
+)
+replace(
+    backend,
+    """    if (s_eng_pipe_count >= ENG_MAX_PIPES) return 0;
+    id<MTLFunction> vs = eng_function(vs_hlsl, RSX_SHADER_STAGE_VERTEX, "vp");""",
+    """    if (s_eng_pipe_count >= ENG_MAX_PIPES) return 0;
+    @autoreleasepool {
+    id<MTLFunction> vs = eng_function(vs_hlsl, RSX_SHADER_STAGE_VERTEX, "vp");""",
+)
+replace(
+    backend,
+    """    s_eng_pipe[slot].winding = (rs->front_face == 0x0901u)
+                                   ? MTLWindingCounterClockwise
+                                   : MTLWindingClockwise;
+    return slot + 1;
+}""",
+    """    s_eng_pipe[slot].winding = (rs->front_face == 0x0901u)
+                                   ? MTLWindingCounterClockwise
+                                   : MTLWindingClockwise;
+    return slot + 1;
+    }
+}""",
+)
+replace(
+    backend,
+    """    if (s_eng_samp_count >= ENG_MAX_SAMPLERS) return -1;
+    MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];""",
+    """    if (s_eng_samp_count >= ENG_MAX_SAMPLERS) return -1;
+    @autoreleasepool {
+    MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];""",
+)
+replace(
+    backend,
+    """    s_eng_samp[slot].samp = s;
+    return slot;
+}""",
+    """    s_eng_samp[slot].samp = s;
+    return slot;
+    }
+}""",
+)
+replace(
+    backend,
+    """static void eng_bind_vs_constants(void* user, const void* data, u32 bytes)
+{
+    (void)user;
+    if (!eng_stage_copy(data, bytes, &s_eng_pending.vs_cb_off)) bytes = 0;
+    s_eng_pending.vs_cb_bytes = bytes;
+}""",
+    """static void eng_bind_vs_constants(void* user, const void* data, u32 bytes)
+{
+    (void)user;
+    if (bytes && bytes == s_eng_last_vs_cb_bytes &&
+        (u64)s_eng_last_vs_cb_off + bytes <= s_eng_stage_used &&
+        memcmp(data, s_eng_stage + s_eng_last_vs_cb_off, bytes) == 0) {
+        s_eng_pending.vs_cb_off = s_eng_last_vs_cb_off;
+        s_eng_pending.vs_cb_bytes = bytes;
+        return;
+    }
+    if (!eng_stage_copy(data, bytes, &s_eng_pending.vs_cb_off)) bytes = 0;
+    s_eng_pending.vs_cb_bytes = bytes;
+    if (bytes) {
+        s_eng_last_vs_cb_off = s_eng_pending.vs_cb_off;
+        s_eng_last_vs_cb_bytes = bytes;
+    }
+}""",
+)
+replace(
+    backend,
+    """static void eng_encode_draw(id<MTLRenderCommandEncoder> enc, const EngRecord* r,
+                            id<MTLBuffer> stage)
+{
+    if (!r->pipeline || r->pipeline > s_eng_pipe_count) { s_eng_encoding_failed = 1; return; }
+    const EngPipeline* p = &s_eng_pipe[r->pipeline - 1];
+    if (!p->pso) { s_eng_encoding_failed = 1; return; }
+    [enc setRenderPipelineState:p->pso];
+    [enc setDepthStencilState:p->ds];
+    [enc setCullMode:p->cull];
+    [enc setFrontFacingWinding:p->winding];
+    [enc setStencilReferenceValue:r->stencil_ref];
+    MTLViewport vp = { r->vp[0], r->vp[1], r->vp[2], r->vp[3], 0.0, 1.0 };
+    [enc setViewport:vp];
+    if (r->sc[2] && r->sc[3])
+        [enc setScissorRect:(MTLScissorRect){ r->sc[0], r->sc[1], r->sc[2], r->sc[3] }];
+    [enc setVertexBuffer:stage offset:r->vb_off atIndex:MTL_VB_INDEX];
+    if (r->vs_cb_bytes) [enc setVertexBuffer:stage offset:r->vs_cb_off atIndex:0];
+    if (r->ps_cb_bytes) [enc setFragmentBuffer:stage offset:r->ps_cb_off atIndex:1];
+    for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) {
+        id<MTLTexture> t = eng_obj(r->tex[u]);
+        [enc setFragmentTexture:(t ? t : s_null_tex) atIndex:(NSUInteger)u];
+        [enc setFragmentSamplerState:(r->samp[u] >= 0 ? s_eng_samp[r->samp[u]].samp
+                                                      : s_default_sampler)
+                             atIndex:(NSUInteger)u];
+    }
+    for (u32 u = 0; u < RSX_BE_MAX_VERTEX_TEXTURES; u++) {
+        id<MTLTexture> t = eng_obj(r->vtex[u]);
+        [enc setVertexTexture:(t ? t : s_null_tex) atIndex:MTL_VTEX_INDEX(u)];
+        [enc setVertexSamplerState:(r->vsamp[u] >= 0 ? s_eng_samp[r->vsamp[u]].samp
+                                                     : s_default_sampler)
+                           atIndex:MTL_VSAMP_INDEX(u)];
+    }""",
+    """typedef struct {
+    u32 pipeline;
+    u32 stencil_ref;
+    float vp[4];
+    u32 sc[4];
+    u8 vp_valid, sc_valid, vs_cb_bound, ps_cb_bound;
+    u32 vs_cb_off, ps_cb_off;
+    u32 tex[RSX_BE_MAX_TEXTURES];
+    int samp[RSX_BE_MAX_TEXTURES];
+    u32 vtex[RSX_BE_MAX_VERTEX_TEXTURES];
+    int vsamp[RSX_BE_MAX_VERTEX_TEXTURES];
+} EngEncState;
+
+static void eng_enc_state_reset(EngEncState* es)
+{
+    es->pipeline = 0;
+    es->stencil_ref = UINT32_MAX;
+    es->vp_valid = 0;
+    es->sc_valid = 0;
+    es->vs_cb_bound = 0;
+    es->ps_cb_bound = 0;
+    es->vs_cb_off = UINT32_MAX;
+    es->ps_cb_off = UINT32_MAX;
+    for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) { es->tex[u] = UINT32_MAX; es->samp[u] = -2; }
+    for (u32 u = 0; u < RSX_BE_MAX_VERTEX_TEXTURES; u++) { es->vtex[u] = UINT32_MAX; es->vsamp[u] = -2; }
+}
+
+static void eng_encode_draw(id<MTLRenderCommandEncoder> enc, const EngRecord* r,
+                            id<MTLBuffer> stage, EngEncState* es)
+{
+    if (!r->pipeline || r->pipeline > s_eng_pipe_count) { s_eng_encoding_failed = 1; return; }
+    const EngPipeline* p = &s_eng_pipe[r->pipeline - 1];
+    if (!p->pso) { s_eng_encoding_failed = 1; return; }
+    if (es->pipeline != r->pipeline) {
+        [enc setRenderPipelineState:p->pso];
+        [enc setDepthStencilState:p->ds];
+        [enc setCullMode:p->cull];
+        [enc setFrontFacingWinding:p->winding];
+        es->pipeline = r->pipeline;
+    }
+    if (es->stencil_ref != r->stencil_ref) {
+        [enc setStencilReferenceValue:r->stencil_ref];
+        es->stencil_ref = r->stencil_ref;
+    }
+    if (!es->vp_valid || memcmp(es->vp, r->vp, sizeof es->vp) != 0) {
+        MTLViewport vp = { r->vp[0], r->vp[1], r->vp[2], r->vp[3], 0.0, 1.0 };
+        [enc setViewport:vp];
+        memcpy(es->vp, r->vp, sizeof es->vp);
+        es->vp_valid = 1;
+    }
+    if (r->sc[2] && r->sc[3] && (!es->sc_valid || memcmp(es->sc, r->sc, sizeof es->sc) != 0)) {
+        [enc setScissorRect:(MTLScissorRect){ r->sc[0], r->sc[1], r->sc[2], r->sc[3] }];
+        memcpy(es->sc, r->sc, sizeof es->sc);
+        es->sc_valid = 1;
+    }
+    [enc setVertexBuffer:stage offset:r->vb_off atIndex:MTL_VB_INDEX];
+    if (r->vs_cb_bytes && (!es->vs_cb_bound || es->vs_cb_off != r->vs_cb_off)) {
+        [enc setVertexBuffer:stage offset:r->vs_cb_off atIndex:0];
+        es->vs_cb_off = r->vs_cb_off;
+        es->vs_cb_bound = 1;
+    }
+    if (r->ps_cb_bytes && (!es->ps_cb_bound || es->ps_cb_off != r->ps_cb_off)) {
+        [enc setFragmentBuffer:stage offset:r->ps_cb_off atIndex:1];
+        es->ps_cb_off = r->ps_cb_off;
+        es->ps_cb_bound = 1;
+    }
+    for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) {
+        if (es->tex[u] != r->tex[u]) {
+            id<MTLTexture> t = eng_obj(r->tex[u]);
+            [enc setFragmentTexture:(t ? t : s_null_tex) atIndex:(NSUInteger)u];
+            es->tex[u] = r->tex[u];
+        }
+        if (es->samp[u] != r->samp[u]) {
+            [enc setFragmentSamplerState:(r->samp[u] >= 0 ? s_eng_samp[r->samp[u]].samp
+                                                          : s_default_sampler)
+                                 atIndex:(NSUInteger)u];
+            es->samp[u] = r->samp[u];
+        }
+    }
+    for (u32 u = 0; u < RSX_BE_MAX_VERTEX_TEXTURES; u++) {
+        if (es->vtex[u] != r->vtex[u]) {
+            id<MTLTexture> t = eng_obj(r->vtex[u]);
+            [enc setVertexTexture:(t ? t : s_null_tex) atIndex:MTL_VTEX_INDEX(u)];
+            es->vtex[u] = r->vtex[u];
+        }
+        if (es->vsamp[u] != r->vsamp[u]) {
+            [enc setVertexSamplerState:(r->vsamp[u] >= 0 ? s_eng_samp[r->vsamp[u]].samp
+                                                         : s_default_sampler)
+                               atIndex:MTL_VSAMP_INDEX(u)];
+            es->vsamp[u] = r->vsamp[u];
+        }
+    }""",
+)
+replace(
+    backend,
+    """        s_ft_passes++;
+        while (i < s_eng_rec_count && s_eng_rec[i].kind == ENG_REC_DRAW &&
+               eng_record_targets_are(&s_eng_rec[i], rt, nrt) &&
+               (s_eng_rec[i].depth == depth ||
+                (!s_eng_rec[i].depth && zbuf == s_depth))) {
+            eng_encode_draw(enc, &s_eng_rec[i], stage);
+            i++;
+        }""",
+    """        s_ft_passes++;
+        EngEncState es;
+        eng_enc_state_reset(&es);
+        while (i < s_eng_rec_count && s_eng_rec[i].kind == ENG_REC_DRAW &&
+               eng_record_targets_are(&s_eng_rec[i], rt, nrt) &&
+               (s_eng_rec[i].depth == depth ||
+                (!s_eng_rec[i].depth && zbuf == s_depth))) {
+            eng_encode_draw(enc, &s_eng_rec[i], stage, &es);
+            i++;
+        }""",
+)
+replace(
+    backend,
+    """        id<MTLBuffer> stage = nil;
+        if (s_eng_stage_used)
+            stage = [s_dev newBufferWithBytes:s_eng_stage length:s_eng_stage_used
+                                      options:MTLResourceStorageModeShared];""",
+    """        id<MTLBuffer> stage = nil;
+        if (s_eng_stage_used) {
+            const u32 slot_idx = windowed_present ? (s_eng_stage_ring_idx++ % MTL_MAX_INFLIGHT) : 0u;
+            stage = windowed_present ? s_eng_stage_buf[slot_idx] : s_eng_sync_stage_buf;
+            if (!stage || [stage length] < s_eng_stage_used) {
+                const NSUInteger need = ((s_eng_stage_used + (4u << 20) - 1u) & ~((4u << 20) - 1u));
+                stage = [s_dev newBufferWithLength:need options:MTLResourceStorageModeShared];
+                if (windowed_present) s_eng_stage_buf[slot_idx] = stage;
+                else s_eng_sync_stage_buf = stage;
+            }
+            if (stage)
+                memcpy([stage contents], s_eng_stage, s_eng_stage_used);
+        }""",
+)
+replace(
+    backend,
+    """        s_eng_rec_count  = 0;
+        s_eng_stage_used = 0;
+        eng_collect_retired_objects();""",
+    """        s_eng_rec_count  = 0;
+        s_eng_stage_used = 0;
+        s_eng_last_vs_cb_bytes = 0;
+        eng_collect_retired_objects();""",
+)
+replace(
+    backend,
+    """        free(s_verts); s_verts = NULL;""",
+    """        for (int i = 0; i < MTL_MAX_INFLIGHT; i++) s_eng_stage_buf[i] = nil;
+        s_eng_sync_stage_buf = nil;
+        free(s_verts); s_verts = NULL;""",
 )
 loader = root / "runtime/ppu/ppu_loader.cpp"
 replace(

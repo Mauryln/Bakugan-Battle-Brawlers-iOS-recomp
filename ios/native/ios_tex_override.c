@@ -22,9 +22,10 @@ typedef struct {
     u32 w, h, mips, data_off, file_size;
     int is_png;
     int is_hdp;
+    int is_base;
     int loaded;
     int failed;
-    u8* data; /* RGBA8 for PNG; BC7 payload (level 0..mips-1) for DDS */
+    u8* data; /* Cached only for base DDS entries needed by HDP deltas */
     u32 payload_bytes;
     char path[512];
 } HDEntry;
@@ -355,6 +356,87 @@ static int ensure_hd_loaded(HDEntry* e)
     return 1;
 }
 
+static int stream_hd_payload(HDEntry* e, const u8** out_data,
+                             u32* out_w, u32* out_h, u32* out_mips,
+                             int* out_is_bc7, void** out_free_ptr)
+{
+    if (!e || e->failed)
+        return 0;
+    if (e->is_base) {
+        if (!ensure_hd_loaded(e))
+            return 0;
+        *out_data = e->data;
+        *out_w = e->w;
+        *out_h = e->h;
+        *out_mips = e->mips;
+        *out_is_bc7 = 1;
+        *out_free_ptr = NULL;
+        return 1;
+    }
+    if (e->is_png) {
+        u32 fsz = 0;
+        u8* raw = read_file_bytes(e->path, &fsz, 64u << 20);
+        if (!raw) { e->failed = 1; return 0; }
+        int pw = 0, ph = 0, comp = 0;
+        u8* rgba = stbi_load_from_memory(raw, (int)fsz, &pw, &ph, &comp, 4);
+        free(raw);
+        if (!rgba || (u32)pw != e->w || (u32)ph != e->h) {
+            if (rgba) stbi_image_free(rgba);
+            e->failed = 1;
+            return 0;
+        }
+        *out_data = rgba;
+        *out_w = e->w;
+        *out_h = e->h;
+        *out_mips = 1u;
+        *out_is_bc7 = 0;
+        *out_free_ptr = rgba;
+        return 1;
+    }
+    if (e->is_hdp) {
+        HDEntry* base = find_hd_entry(e->base_hash);
+        if (!base || base == e || base->is_png || base->is_hdp || !ensure_hd_loaded(base) ||
+            base->w != e->w || base->h != e->h || base->mips != e->mips) {
+            e->failed = 1;
+            return 0;
+        }
+        u32 hdp_sz = 0;
+        u8* hdp = read_file_bytes(e->path, &hdp_sz, 64u << 20);
+        if (!hdp) { e->failed = 1; return 0; }
+        u8* copy = (u8*)malloc(base->payload_bytes);
+        if (!copy) { free(hdp); return 0; }
+        memcpy(copy, base->data, base->payload_bytes);
+        apply_hdp_to_bc7(copy, base->payload_bytes, hdp, hdp_sz);
+        free(hdp);
+        *out_data = copy;
+        *out_w = e->w;
+        *out_h = e->h;
+        *out_mips = e->mips;
+        *out_is_bc7 = 1;
+        *out_free_ptr = copy;
+        return 1;
+    }
+
+    u32 fsz = 0;
+    u8* raw = read_file_bytes(e->path, &fsz, 128u << 20);
+    if (!raw) { e->failed = 1; return 0; }
+    u32 fw = 0, fh = 0, fmips = 0, doff = 0;
+    if (!parse_dds_bc7(raw, fsz, (u64)fsz, &fw, &fh, &fmips, &doff)) {
+        free(raw);
+        e->failed = 1;
+        return 0;
+    }
+    const u32 bytes = bc7_chain_bytes(fw, fh, fmips);
+    memmove(raw, raw + doff, bytes);
+    *out_data = raw;
+    *out_w = fw;
+    *out_h = fh;
+    *out_mips = fmips;
+    *out_is_bc7 = 1;
+    *out_free_ptr = raw;
+    return 1;
+}
+
 static void scan_hd_dir(const char* dir_path)
 {
     DIR* d = opendir(dir_path);
@@ -438,6 +520,12 @@ static void scan_prompt_dir(int style, const char* dir_path)
         const char* name = ent->d_name;
         u64 hash = 0;
         if (strlen(name) != 20 || !ext_eq(name, ".png") || !parse_hex16(name, &hash))
+            continue;
+        int dup = 0;
+        for (u32 i = 0; i < pl->count; i++) {
+            if (pl->entries[i].hash == hash) { dup = 1; break; }
+        }
+        if (dup)
             continue;
         int pw = 0, ph = 0, comp = 0;
         char full[512];
@@ -544,18 +632,30 @@ static int tex_override_callback(
     PromptEntry* active_pe = (style == BAKUGAN_PROMPT_XBOX) ? xbox_pe :
                              (style == BAKUGAN_PROMPT_NINTENDO) ? nint_pe : NULL;
 
-    if (hd && active_pe && !hd->is_png && ensure_hd_loaded(hd)) {
+    if (hd && active_pe && !hd->is_png) {
+        const u8* bdata = NULL;
+        u32 bw = 0, bh = 0, bmips = 1;
+        int is_bc7 = 1;
+        void* bfree = NULL;
+        const u8* hdp = NULL;
         u32 hdp_sz = 0;
-        const u8* hdp = lookup_prompt_hdp(active_pe, hd->w, hd->h, hd->mips, &hdp_sz);
-        if (hdp) {
-            u8* copy = (u8*)malloc(hd->payload_bytes);
+        if (hd->is_base && ensure_hd_loaded(hd)) {
+            bdata = hd->data;
+            bw = hd->w; bh = hd->h; bmips = hd->mips;
+        } else if (!hd->is_base && stream_hd_payload(hd, &bdata, &bw, &bh, &bmips, &is_bc7, &bfree)) {
+        }
+        if (bdata && is_bc7 &&
+            (hdp = lookup_prompt_hdp(active_pe, bw, bh, bmips, &hdp_sz)) != NULL) {
+            const u32 payload_bytes = bc7_chain_bytes(bw, bh, bmips);
+            u8* copy = bfree ? (u8*)bfree : (u8*)malloc(payload_bytes);
             if (copy) {
-                memcpy(copy, hd->data, hd->payload_bytes);
-                apply_hdp_to_bc7(copy, hd->payload_bytes, hdp, hdp_sz);
+                if (!bfree)
+                    memcpy(copy, bdata, payload_bytes);
+                apply_hdp_to_bc7(copy, payload_bytes, hdp, hdp_sz);
                 *out_be_fmt = RSX_BE_FMT_BC7;
-                *out_w = hd->w;
-                *out_h = hd->h;
-                *out_mips = hd->mips;
+                *out_w = bw;
+                *out_h = bh;
+                *out_mips = bmips;
                 *out_data = copy;
                 *out_is_bc7 = 1u;
                 *out_free_ptr = copy;
@@ -563,6 +663,7 @@ static int tex_override_callback(
                 return 1;
             }
         }
+        if (bfree) free(bfree);
     }
 
     if (active_pe && ensure_prompt_rgba(active_pe)) {
@@ -577,22 +678,29 @@ static int tex_override_callback(
         return 1;
     }
 
-    if (hd && ensure_hd_loaded(hd)) {
-        *out_be_fmt = hd->is_png ? RSX_BE_FMT_R8G8B8A8 : RSX_BE_FMT_BC7;
-        *out_w = hd->w;
-        *out_h = hd->h;
-        *out_mips = hd->is_png ? 1u : hd->mips;
-        *out_data = hd->data;
-        *out_is_bc7 = hd->is_png ? 0u : 1u;
-        *out_free_ptr = NULL;
-        __atomic_fetch_add(&s_hd_hits, 1u, __ATOMIC_RELAXED);
-        return 1;
+    if (hd) {
+        const u8* hdata = NULL;
+        u32 hw = 0, hh = 0, hmips = 1;
+        int is_bc7 = 0;
+        void* hfree = NULL;
+        if (stream_hd_payload(hd, &hdata, &hw, &hh, &hmips, &is_bc7, &hfree)) {
+            *out_be_fmt = is_bc7 ? RSX_BE_FMT_BC7 : RSX_BE_FMT_R8G8B8A8;
+            *out_w = hw;
+            *out_h = hh;
+            *out_mips = hmips;
+            *out_data = hdata;
+            *out_is_bc7 = is_bc7 ? 1u : 0u;
+            *out_free_ptr = hfree;
+            __atomic_fetch_add(&s_hd_hits, 1u, __ATOMIC_RELAXED);
+            return 1;
+        }
     }
 
     return 0;
 }
 
-void bakugan_ios_tex_override_init(const char* docs_dir, int hd_enabled, int prompt_style)
+void bakugan_ios_tex_override_init(const char* docs_dir, const char* bundle_dir,
+                                   int hd_enabled, int prompt_style)
 {
     s_hd_enabled = hd_enabled ? 1 : 0;
     s_hd_count = 0;
@@ -633,6 +741,28 @@ void bakugan_ios_tex_override_init(const char* docs_dir, int hd_enabled, int pro
             snprintf(nint_p, sizeof nint_p, path, docs_dir);
             if (!s_prompts[BAKUGAN_PROMPT_NINTENDO].count)
                 scan_prompt_dir(BAKUGAN_PROMPT_NINTENDO, nint_p);
+        }
+    }
+
+    if (bundle_dir && *bundle_dir) {
+        char path[512];
+        snprintf(path, sizeof path, "%s/hd_textures", bundle_dir);
+        scan_hd_dir(path);
+        if (!s_prompts[BAKUGAN_PROMPT_XBOX].count) {
+            snprintf(path, sizeof path, "%s/button_prompts/xbox", bundle_dir);
+            scan_prompt_dir(BAKUGAN_PROMPT_XBOX, path);
+        }
+        if (!s_prompts[BAKUGAN_PROMPT_NINTENDO].count) {
+            snprintf(path, sizeof path, "%s/button_prompts/nintendo", bundle_dir);
+            scan_prompt_dir(BAKUGAN_PROMPT_NINTENDO, path);
+        }
+    }
+
+    for (u32 i = 0; i < s_hd_count; i++) {
+        if (s_hd[i].is_hdp && s_hd[i].base_hash) {
+            HDEntry* base = find_hd_entry(s_hd[i].base_hash);
+            if (base && !base->is_hdp && !base->is_png)
+                base->is_base = 1;
         }
     }
 

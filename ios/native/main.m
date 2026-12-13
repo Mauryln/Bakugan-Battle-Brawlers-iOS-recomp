@@ -2,8 +2,10 @@
 #import <UIKit/UIKit.h>
 
 #include <errno.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <math.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,7 +31,6 @@ static NSURL* diagnostic_log_url;
 
 static NSString* const kPrefRenderResolution = @"bakugan.renderResolution";
 static NSString* const kPrefUpscale = @"bakugan.upscale";
-static NSString* const kPrefFPSCap = @"bakugan.fpsCap";
 static NSString* const kPrefFXAA = @"bakugan.fxaa";
 static NSString* const kPrefSharpen = @"bakugan.sharpen";
 static NSString* const kPrefAniso = @"bakugan.aniso";
@@ -58,7 +59,7 @@ static NSString* const kPrefSixaxisInvertX = @"bakugan.sixaxisInvertX";
 static NSArray<NSString*>* all_preference_keys(void)
 {
     return @[
-        kPrefRenderResolution, kPrefUpscale, kPrefFPSCap, kPrefFXAA, kPrefSharpen,
+        kPrefRenderResolution, kPrefUpscale, kPrefFXAA, kPrefSharpen,
         kPrefAniso, kPrefGrade, kPrefHDTextures, kPrefLanguage, kPrefMute,
         kPrefScreenFill, kPrefCustomViewport, kPrefPictureSize, kPrefPosX, kPrefPosY,
         kPrefFPSCounter, kPrefMetalHUD, kPrefAdvancedLogs,
@@ -72,7 +73,6 @@ static void register_default_preferences(void)
     [NSUserDefaults.standardUserDefaults registerDefaults:@{
         kPrefRenderResolution : @"1080p",
         kPrefUpscale : @"metalfx",
-        kPrefFPSCap : @"30",
         kPrefFXAA : @NO,
         kPrefSharpen : @0.0,
         kPrefAniso : @16,
@@ -171,7 +171,6 @@ static void start_diagnostics(void)
 // Settings UI controls
 @property(nonatomic) UIButton* resPickerButton;
 @property(nonatomic) UIButton* upscalePickerButton;
-@property(nonatomic) UIButton* fpsPickerButton;
 @property(nonatomic) UISwitch* fxaaSwitch;
 @property(nonatomic) UISlider* sharpenSlider;
 @property(nonatomic) UILabel* sharpenValueLabel;
@@ -674,7 +673,6 @@ static void start_diagnostics(void)
 
     self.resPickerButton = [self makeMenuButton];
     self.upscalePickerButton = [self makeMenuButton];
-    self.fpsPickerButton = [self makeMenuButton];
     self.fxaaSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
     UISlider* shSl = nil;
     UILabel* shVal = nil;
@@ -692,7 +690,6 @@ static void start_diagnostics(void)
     [stack addArrangedSubview:[self cardWithRows:@[
         [self rowWithTitle:@"Resolución interna" rightView:self.resPickerButton],
         [self rowWithTitle:@"Reescalado" rightView:self.upscalePickerButton],
-        [self rowWithTitle:@"Límite de FPS" rightView:self.fpsPickerButton],
         [self rowWithTitle:@"Suavizado (FXAA)" rightView:self.fxaaSwitch],
         shRow,
         [self rowWithTitle:@"Filtrado anisotrópico" rightView:self.anisoPickerButton],
@@ -800,14 +797,6 @@ static void start_diagnostics(void)
                  currentValue:[d stringForKey:kPrefUpscale]
                        onPick:^(NSString* val) {
         [NSUserDefaults.standardUserDefaults setObject:val forKey:kPrefUpscale];
-        [weakSelf loadPreferencesIntoUI];
-    }];
-
-    [self configureMenuButton:self.fpsPickerButton
-                      options:@[@[@"30", @"30 fps"], @[@"60", @"60 fps"], @[@"0", @"Sin límite"]]
-                 currentValue:[d stringForKey:kPrefFPSCap]
-                       onPick:^(NSString* val) {
-        [NSUserDefaults.standardUserDefaults setObject:val forKey:kPrefFPSCap];
         [weakSelf loadPreferencesIntoUI];
     }];
 
@@ -1052,8 +1041,14 @@ static NSUInteger count_files_with_prefix(NSURL* dir)
     NSUInteger hdCount = count_files_with_prefix([documents URLByAppendingPathComponent:@"hd_textures"]);
     if (!hdCount)
         hdCount = count_files_with_prefix([documents URLByAppendingPathComponent:@"mods/hd_textures"]);
+    if (!hdCount)
+        hdCount = count_files_with_prefix([NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"hd_textures"]);
     NSUInteger promptCount = count_files_with_prefix([documents URLByAppendingPathComponent:@"button_prompts/xbox"]) +
                              count_files_with_prefix([documents URLByAppendingPathComponent:@"button_prompts/nintendo"]);
+    if (!promptCount) {
+        promptCount = count_files_with_prefix([NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"button_prompts/xbox"]) +
+                      count_files_with_prefix([NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"button_prompts/nintendo"]);
+    }
 
     NSNumber* elf_size = nil;
     [elf getResourceValue:&elf_size forKey:NSURLFileSizeKey error:NULL];
@@ -1163,9 +1158,31 @@ static NSUInteger count_files_with_prefix(NSURL* dir)
 
     UIScreen* screen = self.view.window.windowScene.screen ?: UIScreen.mainScreen;
     const CGFloat scale = screen ? screen.nativeScale : 2.0;
-    const uint32_t pxW = (uint32_t)lround(self.surface.bounds.size.width * scale);
-    const uint32_t pxH = (uint32_t)lround(self.surface.bounds.size.height * scale);
+    uint32_t pxW = (uint32_t)lround(self.surface.bounds.size.width * scale);
+    uint32_t pxH = (uint32_t)lround(self.surface.bounds.size.height * scale);
+    if (pxW > 2560u) {
+        pxH = (uint32_t)((uint64_t)pxH * 2560u / pxW);
+        pxW = 2560u;
+    }
+    if (pxH > 1440u) {
+        pxW = (uint32_t)((uint64_t)pxW * 1440u / pxH);
+        pxH = 1440u;
+    }
     bakugan_metal_set_output_pixels(pxW, pxH);
+
+    NSString* upscale = [d stringForKey:kPrefUpscale] ?: @"metalfx";
+    uint32_t drawW = pxW, drawH = pxH;
+    if (![upscale isEqualToString:@"metalfx"]) {
+        NSString* res = [d stringForKey:kPrefRenderResolution] ?: @"1080p";
+        if ([res isEqualToString:@"1440p"]) { drawW = 2560u; drawH = 1440u; }
+        else if ([res isEqualToString:@"1080p"]) { drawW = 1920u; drawH = 1080u; }
+        else { drawW = 1280u; drawH = 720u; }
+    }
+    if (drawW && drawH) {
+        CAMetalLayer* ml = (CAMetalLayer*)self.surface.layer;
+        if ((uint32_t)ml.drawableSize.width != drawW || (uint32_t)ml.drawableSize.height != drawH)
+            ml.drawableSize = CGSizeMake((CGFloat)drawW, (CGFloat)drawH);
+    }
 }
 
 static BOOL matches_pal_elf(NSURL* elf)
@@ -1228,8 +1245,7 @@ static int sixaxis_mode_code(NSString* pref)
     NSString* upscale = [d stringForKey:kPrefUpscale] ?: @"metalfx";
     setenv("PS3_UPSCALE", upscale.UTF8String, 1);
 
-    NSString* fpsCap = [d stringForKey:kPrefFPSCap] ?: @"30";
-    setenv("PS3_FPS_CAP", fpsCap.UTF8String, 1);
+    setenv("PS3_FPS_CAP", "30", 1);
 
     setenv("PS3_AA", [d boolForKey:kPrefFXAA] ? "fxaa" : "off", 1);
 
@@ -1248,6 +1264,8 @@ static int sixaxis_mode_code(NSString* pref)
 
     const BOOL hdOn = [d boolForKey:kPrefHDTextures];
     setenv("PS3_HD_TEX", hdOn ? "1" : "0", 1);
+    const unsigned long long physMB = NSProcessInfo.processInfo.physicalMemory >> 20;
+    setenv("PS3_HD_TEX_BUDGET_MB", (physMB >= 8000ull) ? "768" : "512", 1);
 
     NSString* lang = resolved_language_code([d stringForKey:kPrefLanguage]);
     setenv("PS3_LANG", lang.UTF8String, 1);
@@ -1264,11 +1282,13 @@ static int sixaxis_mode_code(NSString* pref)
         promptPref, self.controllerMonitor.detectedStyle, self.controllerMonitor.connectedCount);
     NSURL* docs = [NSFileManager.defaultManager URLForDirectory:NSDocumentDirectory
         inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
-    bakugan_ios_tex_override_init(docs ? docs.fileSystemRepresentation : NULL, hdOn ? 1 : 0, pstyle);
+    const char* bundleDir = NSBundle.mainBundle.resourcePath.fileSystemRepresentation;
+    bakugan_ios_tex_override_init(docs ? docs.fileSystemRepresentation : NULL, bundleDir,
+                                  hdOn ? 1 : 0, pstyle);
 
     fprintf(stderr,
-            "[settings] res=%s upscale=%s fps=%s aa=%s sharpen=%s aniso=%s grade=%s hd=%d lang=%s mute=%d prompts=%s\n",
-            res.UTF8String, upscale.UTF8String, fpsCap.UTF8String,
+            "[settings] res=%s upscale=%s fps=30 aa=%s sharpen=%s aniso=%s grade=%s hd=%d lang=%s mute=%d prompts=%s\n",
+            res.UTF8String, upscale.UTF8String,
             [d boolForKey:kPrefFXAA] ? "fxaa" : "off",
             sharpBuf, anisoBuf, grade.UTF8String, hdOn ? 1 : 0,
             lang.UTF8String, muted ? 1 : 0, promptPref.UTF8String);
@@ -1606,10 +1626,42 @@ static int sixaxis_mode_code(NSString* pref)
 #endif
 @end
 
+static void crash_signal_handler(int sig)
+{
+    void* bt[64];
+    const int n = backtrace(bt, 64);
+    dprintf(STDERR_FILENO, "\n[CRASH] signal=%d\n", sig);
+    backtrace_symbols_fd(bt, n, STDERR_FILENO);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void uncaught_exception_handler(NSException* ex)
+{
+    fprintf(stderr, "\n[CRASH] NSException %s: %s\n%s\n",
+            ex.name.UTF8String ?: "", ex.reason.UTF8String ?: "",
+            ex.callStackSymbols.description.UTF8String ?: "");
+    fflush(stderr);
+}
+
+static void install_crash_handlers(void)
+{
+    NSSetUncaughtExceptionHandler(&uncaught_exception_handler);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = crash_signal_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = (int)SA_RESETHAND;
+    const int sigs[] = {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGTRAP, SIGFPE};
+    for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++)
+        sigaction(sigs[i], &sa, NULL);
+}
+
 int main(int argc, char* argv[])
 {
     @autoreleasepool {
         start_diagnostics();
+        install_crash_handlers();
         return UIApplicationMain(argc, argv, nil, NSStringFromClass(LauncherDelegate.class));
     }
 }
