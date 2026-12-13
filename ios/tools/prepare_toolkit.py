@@ -138,6 +138,76 @@ extern kern_return_t mach_vm_region(vm_map_read_t, mach_vm_address_t*, mach_vm_s
 
 loader = root / "runtime/ppu/ppu_loader.cpp"
 replace(
+    root / "libs/video/rsx_draw_engine.c",
+    """    pd_present(target);
+    g.last_present_surface = target;""",
+    """#if defined(__APPLE__)
+    if ((g.frames >= 30 && g.frames <= 150 && g.frames % 30 == 0) ||
+        (g.frames > 150 && g.frames % 900 == 0))
+        fprintf(stderr, "[scanout] frame=%u flip=%u target=%08x draws=%u\\n",
+                g.frames, buffer_id, g.surfaces[target].offset, g.guest_draws);
+#endif
+    pd_present(target);
+    g.last_present_surface = target;""",
+)
+replace(
+    backend,
+    """                if (!drawable) {           /* compositor is busy; skip */
+                    dispatch_semaphore_signal(s_inflight);""",
+    """                if (!drawable) {           /* compositor is busy; skip */
+#if TARGET_OS_IPHONE
+                    static int missed;
+                    if (PS3_LOG_FIRST(missed, 8))
+                        fprintf(stderr, "[scanout] CAMetalLayer returned no drawable\\n");
+#endif
+                    dispatch_semaphore_signal(s_inflight);""",
+)
+replace(
+    backend,
+    """        if (windowed_present) {
+            dispatch_semaphore_t sem = s_inflight;
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> _unused) {
+                (void)_unused;""",
+    """        if (windowed_present) {
+            dispatch_semaphore_t sem = s_inflight;
+#if TARGET_OS_IPHONE
+            static unsigned visible_frames;
+            const unsigned frame = ++visible_frames;
+            id<MTLBuffer> sample = nil;
+            const MTLPixelFormat format = [present_dst pixelFormat];
+            if (((frame <= 151 && frame % 30 == 1) || frame % 900 == 1) &&
+                (format == MTLPixelFormatBGRA8Unorm || format == MTLPixelFormatRGBA8Unorm)) {
+                sample = [s_dev newBufferWithLength:768 options:MTLResourceStorageModeShared];
+                id<MTLBlitCommandEncoder> blit = sample ? [cb blitCommandEncoder] : nil;
+                if (blit) {
+                    const NSUInteger w = [present_dst width], h = [present_dst height];
+                    for (NSUInteger i = 0; i < 3; ++i)
+                        [blit copyFromTexture:present_dst sourceSlice:0 sourceLevel:0
+                           sourceOrigin:MTLOriginMake(w * (i + 1) / 4, h * (i + 1) / 4, 0)
+                           sourceSize:MTLSizeMake(1, 1, 1) toBuffer:sample destinationOffset:i * 256
+                           destinationBytesPerRow:256 destinationBytesPerImage:256];
+                    [blit endEncoding];
+                } else {
+                    sample = nil;
+                }
+            }
+#endif
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> _unused) {
+#if TARGET_OS_IPHONE
+                if ([_unused status] == MTLCommandBufferStatusError) {
+                    static int errors;
+                    if (PS3_LOG_FIRST(errors, 8))
+                        fprintf(stderr, "[scanout] Metal error frame=%u: %s\\n",
+                                frame, _unused.error.description.UTF8String ?: "unknown");
+                } else if (sample && [_unused status] == MTLCommandBufferStatusCompleted) {
+                    const u32* pixels = [sample contents];
+                    fprintf(stderr, "[scanout] GPU frame=%u format=%lu samples=%08x,%08x,%08x\\n",
+                            frame, (unsigned long)format, pixels[0], pixels[64], pixels[128]);
+                }
+#endif
+                (void)_unused;""",
+)
+replace(
     loader,
     "#include <unistd.h>\n#endif",
     """#include <unistd.h>

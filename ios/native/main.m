@@ -13,6 +13,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CommonCrypto/CommonDigest.h>
 #include "guest_port.h"
+extern void SDL_SetMainReady(void);
 extern void bakugan_ios_set_movie_layer(void* layer);
 extern void bakugan_ios_set_save_picker(UIViewController* controller);
 #endif
@@ -323,6 +324,8 @@ static BOOL matches_pal_elf(NSURL* elf)
     UIDevice* device = UIDevice.currentDevice;
 #ifdef BAKUGAN_HAS_GUEST
     const char* variant = "private runner";
+    // UIKit owns UIApplicationMain, so SDL's stock main wrapper never runs.
+    SDL_SetMainReady();
 #else
     const char* variant = "public launcher";
 #endif
