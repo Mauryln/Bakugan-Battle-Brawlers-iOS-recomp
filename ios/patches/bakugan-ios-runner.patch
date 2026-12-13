@@ -205,7 +205,13 @@ index 833f69c..44db360 100644
  #include "player_config.h"
  #include "third_party/FidelityFX/fidelityfx_boot_report.h"
  #  define rsx_backend_init    rsx_d3d12_backend_init
-@@ -306,6 +307,7 @@ static void fps_cap_wait(void)
+@@ -303,9 +303,13 @@
+ static void fps_cap_wait(void)
+ {
++#if defined(__APPLE__)
++    return;
++#endif
+     static int cap = -1;
      static int vsync_on = -1;
      static double next = 0.0;
      bool interpolating = false;
@@ -241,19 +247,7 @@ index 833f69c..44db360 100644
          const bool reanchored = (prev_base_cap >= 0 && base_cap > 0)
              ? bakugan::fps_cap_reanchor_on_transition(prev_base_cap, base_cap, now, &next)
              : false;
-@@ -372,7 +382,11 @@ static void fps_cap_wait(void)
-     if (remaining > 0.0) {
-         LARGE_INTEGER c;
-         const double target = now + remaining;
-+#if defined(__APPLE__)
-+        if (remaining > 0.004) Sleep((DWORD)((remaining - 0.003) * 1000.0));
-+#else
-         if (remaining > 0.002) Sleep((DWORD)((remaining - 0.001) * 1000.0));
-+#endif
-         for (;;) {
-             QueryPerformanceCounter(&c);
-             if ((double)c.QuadPart / s_qpc_freq2 >= target) break;
-@@ -521,6 +535,11 @@ extern "C" int cellAudioQuit(void);
+@@ -521,6 +534,11 @@ extern "C" int cellAudioQuit(void);
  static volatile LONG s_shutdown_started = 0;
  static volatile LONG s_frame_clock_stop = 0;
  
@@ -277,7 +271,42 @@ index 833f69c..44db360 100644
  #endif
  }
  
-@@ -660,6 +680,13 @@ static DWORD WINAPI frame_clock(LPVOID)
+@@ -604,7 +619,18 @@ static DWORD WINAPI frame_clock(LPVOID)
+         return slot;
+ #else
+         return RSX_D3D12_SLOT_READY;
+ #endif
+     };
+     const auto slot_ready = [&] { return frame_slot() == RSX_D3D12_SLOT_READY; };
++#if defined(__APPLE__)
++    static int ios_cap = -1;
++    static double ios_cap_ms = 0.0;
++    double ios_next_present_ms = 0.0;
++    if (ios_cap < 0) {
++        const char* e = getenv("PS3_FPS_CAP");
++        ios_cap = e ? atoi(e) : 30;
++        if (ios_cap < 0 || ios_cap > 120) ios_cap = 30;
++        ios_cap_ms = ios_cap > 0 ? (1000.0 / (double)ios_cap) : 0.0;
++    }
++#endif
+     const auto service_flip = [&](bool after_drain) {
+@@ -633,5 +659,15 @@ static DWORD WINAPI frame_clock(LPVOID)
+         if (!flip_pending) return !flip_notified;
+ 
+         // Commit the flip actually handed to the backend. A guest flip arriving
+         // during submission still belongs to the next batch.
++#if defined(__APPLE__)
++        if (ios_cap_ms > 0.0) {
++            const double pnow = (double)qpc_now() * 1000.0 / s_qpc_freq;
++            if (ios_next_present_ms > 0.0 && pnow < ios_next_present_ms - 0.5)
++                return false;
++            if (ios_next_present_ms == 0.0 || pnow - ios_next_present_ms > ios_cap_ms)
++                ios_next_present_ms = pnow;
++            ios_next_present_ms += ios_cap_ms;
++        }
++#endif
+         present_timed(pending_flip);
+@@ -660,6 +686,13 @@ static DWORD WINAPI frame_clock(LPVOID)
      tick_rate_init();
  
      while (InterlockedCompareExchange(&s_frame_clock_stop, 0, 0) == 0) {
@@ -291,13 +320,23 @@ index 833f69c..44db360 100644
  #ifdef _WIN32
          /* When the 3-parity ring is full or the next parity's GPU fence is
           * still pending, keep pumping window messages and guest ticks. */
-@@ -683,7 +714,10 @@ static DWORD WINAPI frame_clock(LPVOID)
+@@ -683,7 +735,20 @@ static DWORD WINAPI frame_clock(LPVOID)
                  s_wait_n++;
              }
          }
 +#elif defined(__APPLE__)
-+        if (!flip_pending && !flip_notified && !cellGcm_fifo_has_commands())
-+            cellGcm_fifo_kick_wait(1);
++        if (!flip_notified && !cellGcm_fifo_has_commands()) {
++            const double tnow = (double)qpc_now() * 1000.0 / s_qpc_freq;
++            double wait_ms = next_tick - tnow;
++            if (flip_pending && ios_next_present_ms > 0.0) {
++                const double pwait = ios_next_present_ms - tnow;
++                if (pwait < wait_ms) wait_ms = pwait;
++            }
++            if (wait_ms >= 1.5) {
++                if (wait_ms > 8.0) wait_ms = 8.0;
++                cellGcm_fifo_kick_wait((unsigned)wait_ms);
++            }
++        }
  #else
          Sleep(4);
  #endif

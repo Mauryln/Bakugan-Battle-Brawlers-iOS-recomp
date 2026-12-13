@@ -226,7 +226,7 @@ BakuganSixaxisSample bakugan_sixaxis_compute_vec(const BakuganSixaxisCalibration
     }
     __weak typeof(self) weakSelf = self;
     if (_manager.isDeviceMotionAvailable) {
-        _manager.deviceMotionUpdateInterval = 1.0 / 100.0;
+        _manager.deviceMotionUpdateInterval = 1.0 / 60.0;
         [_manager startDeviceMotionUpdatesUsingReferenceFrame:CMAttitudeReferenceFrameXArbitraryZVertical
                                                       toQueue:_queue
                                                   withHandler:^(CMDeviceMotion* motion, NSError* error) {

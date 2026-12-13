@@ -4,6 +4,7 @@
 #include <cmath>
 #include <memory>
 
+#include "ios_romfs.h"
 #include "movie_video.h"
 extern "C" int bakugan_ios_is_muted(void);
 
@@ -59,8 +60,37 @@ int32_t MovieVideo::open(const std::filesystem::path& path, VideoFrame& format)
 {
     close();
     @autoreleasepool {
-        NSURL* url = [NSURL fileURLWithFileSystemRepresentation:path.c_str()
-                                                   isDirectory:NO relativeToURL:nil];
+        NSString* resolvedPath = [NSString stringWithUTF8String:path.c_str()];
+        if ((![NSFileManager.defaultManager isReadableFileAtPath:resolvedPath]) &&
+            bakugan_ios_romfs_is_mounted()) {
+            const std::string raw = path.string();
+            std::string rel;
+            const auto pGame = raw.find("PS3_GAME/");
+            if (pGame != std::string::npos) {
+                rel = raw.substr(pGame);
+            } else {
+                const auto pUsr = raw.find("USRDIR/");
+                if (pUsr != std::string::npos)
+                    rel = "PS3_GAME/" + raw.substr(pUsr);
+            }
+            if (!rel.empty()) {
+                NSString* caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+                NSString* dir = [caches stringByAppendingPathComponent:@"Bakugan"];
+                [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+                NSString* dst = [dir stringByAppendingPathComponent:@"current_movie.mp4"];
+                static std::string s_cached_rel;
+                if (s_cached_rel != rel || ![NSFileManager.defaultManager isReadableFileAtPath:dst]) {
+                    int ok = bakugan_ios_romfs_extract(rel.c_str(), dst.fileSystemRepresentation);
+                    if (ok != 0 && rel.rfind("PS3_GAME/", 0) == 0)
+                        ok = bakugan_ios_romfs_extract(rel.c_str() + 9, dst.fileSystemRepresentation);
+                    if (ok == 0)
+                        s_cached_rel = rel;
+                }
+                if ([NSFileManager.defaultManager isReadableFileAtPath:dst])
+                    resolvedPath = dst;
+            }
+        }
+        NSURL* url = [NSURL fileURLWithPath:resolvedPath isDirectory:NO];
         AVURLAsset* asset = [AVURLAsset URLAssetWithURL:url options:nil];
         AVAssetTrack* track = [asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
         if (track == nil)

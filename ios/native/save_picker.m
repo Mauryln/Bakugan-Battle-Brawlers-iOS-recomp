@@ -6,8 +6,38 @@
 
 #import "controller_monitor.h"
 #include "cellSaveData.h"
+#include "ios_romfs.h"
 
 static __weak UIViewController* presenter;
+
+static BOOL ui_is_spanish(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        NSString* lang = NSLocale.preferredLanguages.firstObject.lowercaseString ?: @"en";
+        cached = [lang hasPrefix:@"es"] ? 1 : 0;
+    }
+    return cached != 0;
+}
+
+static inline NSString* L(NSString* en, NSString* es)
+{
+    return ui_is_spanish() ? es : en;
+}
+
+static UIImage* load_romfs_disc_icon(void)
+{
+    if (!bakugan_ios_romfs_is_mounted())
+        return nil;
+    uint8_t* buf = NULL;
+    size_t sz = 0;
+    if (bakugan_ios_romfs_read_all("PS3_GAME/ICON0.PNG", &buf, &sz) != 0 || !buf || !sz) {
+        free(buf);
+        return nil;
+    }
+    NSData* data = [NSData dataWithBytesNoCopy:buf length:sz freeWhenDone:YES];
+    return [UIImage imageWithData:data];
+}
 
 @interface BakuganSaveSlotModel : NSObject
 @property(nonatomic, copy) NSString* dirName;
@@ -43,11 +73,11 @@ static NSString* safe_str(const char* value, size_t capacity)
 static NSString* format_mtime(s64 mtime)
 {
     if (mtime <= 0)
-        return @"Fecha desconocida";
+        return L(@"Unknown date", @"Fecha desconocida");
     time_t t = (time_t)mtime;
     struct tm tmv;
     if (localtime_r(&t, &tmv) == NULL)
-        return @"Fecha desconocida";
+        return L(@"Unknown date", @"Fecha desconocida");
     return [NSString stringWithFormat:@"%04d-%02d-%02d  %02d:%02d",
             tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min];
 }
@@ -87,7 +117,7 @@ static BakuganSaveSlotModel* build_slot_model(const CellSaveDataSlotInfo* info, 
             ? [NSString stringWithFormat:@"0%@", parts.lastObject]
             : parts.lastObject;
     }
-    NSString* slotLabel = [NSString stringWithFormat:@"Ranura %@", slotNum];
+    NSString* slotLabel = [NSString stringWithFormat:L(@"Slot %@", @"Ranura %@"), slotNum];
     NSString* date = format_mtime(info->mtime);
     NSString* title = safe_str(info->title, sizeof info->title);
     NSString* sub = safe_str(info->subTitle, sizeof info->subTitle);
@@ -279,7 +309,7 @@ static BakuganSaveSlotModel* build_slot_model(const CellSaveDataSlotInfo* info, 
 
     UILabel* title = [UILabel new];
     title.translatesAutoresizingMaskIntoConstraints = NO;
-    title.text = self.isSave ? @"GUARDAR PARTIDA" : @"CARGAR PARTIDA";
+    title.text = self.isSave ? L(@"SAVE GAME", @"GUARDAR PARTIDA") : L(@"LOAD GAME", @"CARGAR PARTIDA");
     title.font = [UIFont systemFontOfSize:24 weight:UIFontWeightBold];
     title.textColor = [UIColor colorWithRed:1.0 green:0.96 blue:0.92 alpha:1.0];
 
@@ -339,7 +369,7 @@ static BakuganSaveSlotModel* build_slot_model(const CellSaveDataSlotInfo* info, 
 
     self.confirmButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.confirmButton.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.confirmButton setTitle:(self.isSave ? @"Guardar" : @"Cargar") forState:UIControlStateNormal];
+    [self.confirmButton setTitle:(self.isSave ? L(@"Save", @"Guardar") : L(@"Load", @"Cargar")) forState:UIControlStateNormal];
     self.confirmButton.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
     [self.confirmButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
     self.confirmButton.backgroundColor = [UIColor colorWithRed:0.76 green:0.16 blue:0.22 alpha:1.0];
@@ -350,7 +380,7 @@ static BakuganSaveSlotModel* build_slot_model(const CellSaveDataSlotInfo* info, 
 
     UIButton* cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     cancelBtn.translatesAutoresizingMaskIntoConstraints = NO;
-    [cancelBtn setTitle:@"Cancelar" forState:UIControlStateNormal];
+    [cancelBtn setTitle:L(@"Cancel", @"Cancelar") forState:UIControlStateNormal];
     cancelBtn.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
     [cancelBtn setTitleColor:[UIColor colorWithWhite:0.90 alpha:1.0] forState:UIControlStateNormal];
     cancelBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.17 blue:0.22 alpha:1.0];
@@ -492,15 +522,16 @@ static BakuganSaveSlotModel* build_slot_model(const CellSaveDataSlotInfo* info, 
         self.confirmButton.alpha = 0.45;
         self.previewImageView.image = [UIImage systemImageNamed:@"tray"];
         self.previewImageView.tintColor = [UIColor colorWithWhite:0.45 alpha:1.0];
-        self.previewTitleLabel.text = @"Sin partidas guardadas";
-        self.previewDetailsLabel.text = @"Crea una partida nueva desde el juego para guardarla.";
+        self.previewTitleLabel.text = L(@"No saved games", @"Sin partidas guardadas");
+        self.previewDetailsLabel.text = L(@"Start a new game in-game to create a save.",
+                                          @"Crea una partida nueva desde el juego para guardarla.");
     } else {
         self.counterLabel.text = [NSString stringWithFormat:@"%02ld / %02ld",
             (long)(self.selectedIndex + 1), (long)total];
         self.confirmButton.enabled = YES;
         self.confirmButton.alpha = 1.0;
         BakuganSaveSlotModel* m = self.models[self.selectedIndex];
-        UIImage* img = m.iconPath.length ? [UIImage imageWithContentsOfFile:m.iconPath] : nil;
+        UIImage* img = m.iconPath.length ? [UIImage imageWithContentsOfFile:m.iconPath] : load_romfs_disc_icon();
         if (img) {
             self.previewImageView.image = img;
             self.previewImageView.tintColor = nil;
@@ -511,10 +542,10 @@ static BakuganSaveSlotModel* build_slot_model(const CellSaveDataSlotInfo* info, 
         self.previewTitleLabel.text = m.titleText;
         NSMutableArray<NSString*>* lines = [NSMutableArray new];
         if (m.subText.length) [lines addObject:m.subText];
-        if (m.playTime.length) [lines addObject:[NSString stringWithFormat:@"Tiempo: %@", m.playTime]];
-        if (m.dateText.length) [lines addObject:[NSString stringWithFormat:@"Fecha: %@", m.dateText]];
-        if (m.sizeText.length) [lines addObject:[NSString stringWithFormat:@"Tamaño: %@", m.sizeText]];
-        if (m.dirName.length) [lines addObject:[NSString stringWithFormat:@"Carpeta: %@", m.dirName]];
+        if (m.playTime.length) [lines addObject:[NSString stringWithFormat:L(@"Time: %@", @"Tiempo: %@"), m.playTime]];
+        if (m.dateText.length) [lines addObject:[NSString stringWithFormat:L(@"Date: %@", @"Fecha: %@"), m.dateText]];
+        if (m.sizeText.length) [lines addObject:[NSString stringWithFormat:L(@"Size: %@", @"Tamaño: %@"), m.sizeText]];
+        if (m.dirName.length) [lines addObject:[NSString stringWithFormat:L(@"Folder: %@", @"Carpeta: %@"), m.dirName]];
         self.previewDetailsLabel.text = [lines componentsJoinedByString:@"\n"];
         [self.tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:self.selectedIndex inSection:0]
                               atScrollPosition:UITableViewScrollPositionNone animated:YES];
@@ -587,8 +618,8 @@ static int choose_save(int is_save, const CellSaveDataSlotInfo* slots, int count
                 BakuganSaveSlotModel* m = [BakuganSaveSlotModel new];
                 m.isNewSlot = YES;
                 m.dirName = newSlot;
-                m.titleText = @"Nueva partida";
-                m.metaLine = [NSString stringWithFormat:@"Crear ranura · %@", newSlot];
+                m.titleText = L(@"New Game", @"Nueva partida");
+                m.metaLine = [NSString stringWithFormat:L(@"Create slot · %@", @"Crear ranura · %@"), newSlot];
                 const char* gdata = getenv("PS3_GAMEDATA_ROOT");
                 if (gdata && *gdata) {
                     NSString* icon = [[NSString stringWithUTF8String:gdata]

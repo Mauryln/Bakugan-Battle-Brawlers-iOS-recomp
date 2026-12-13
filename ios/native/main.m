@@ -21,6 +21,7 @@
 #import <MetalFX/MetalFX.h>
 #include "controller_monitor.h"
 #include "guest_port.h"
+#include "ios_romfs.h"
 #include "ios_tex_override.h"
 #include "sixaxis_motion.h"
 #include "touch_overlay.h"
@@ -30,6 +31,21 @@ extern void bakugan_ios_set_save_picker(UIViewController* controller);
 #endif
 
 static NSURL* diagnostic_log_url;
+
+static BOOL ui_is_spanish(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        NSString* lang = NSLocale.preferredLanguages.firstObject.lowercaseString ?: @"en";
+        cached = [lang hasPrefix:@"es"] ? 1 : 0;
+    }
+    return cached != 0;
+}
+
+static inline NSString* L(NSString* en, NSString* es)
+{
+    return ui_is_spanish() ? es : en;
+}
 
 static NSString* const kPrefRenderResolution = @"bakugan.renderResolution";
 static NSString* const kPrefUpscale = @"bakugan.upscale";
@@ -169,6 +185,7 @@ static void start_diagnostics(void)
 @property(nonatomic) UIButton* primaryButton;
 @property(nonatomic) UIButton* secondaryProbeButton;
 @property(nonatomic) NSURL* gameELF;
+@property(nonatomic) NSURL* romfsImageURL;
 
 // Settings UI controls
 @property(nonatomic) UIButton* resPickerButton;
@@ -292,7 +309,7 @@ static void start_diagnostics(void)
     NSString* shortVer = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.0.0";
     NSString* buildNum = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"1";
     UILabel* versionLabel = [UILabel new];
-    versionLabel.text = [NSString stringWithFormat:@"Versión %@ (%@)", shortVer, buildNum];
+    versionLabel.text = [NSString stringWithFormat:L(@"Version %@ (%@)", @"Versión %@ (%@)"), shortVer, buildNum];
     versionLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
     versionLabel.textColor = [UIColor colorWithWhite:0.55 alpha:1.0];
     versionLabel.textAlignment = NSTextAlignmentCenter;
@@ -308,7 +325,7 @@ static void start_diagnostics(void)
     self.padStatusLabel.textColor = [UIColor colorWithRed:0.42 green:0.78 blue:1.0 alpha:0.95];
     self.padStatusLabel.textAlignment = NSTextAlignmentCenter;
     self.padStatusLabel.numberOfLines = 2;
-    self.padStatusLabel.text = @"Control: táctil";
+    self.padStatusLabel.text = L(@"Control: Touch", @"Control: táctil");
 
     self.primaryButton = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration* playCfg = [UIButtonConfiguration filledButtonConfiguration];
@@ -319,9 +336,9 @@ static void start_diagnostics(void)
     NSMutableAttributedString* playTitle = [[NSMutableAttributedString alloc]
         initWithString:
 #ifdef BAKUGAN_HAS_GUEST
-            @"Jugar"
+            L(@"Play", @"Jugar")
 #else
-            @"Probar Metal"
+            L(@"Test Metal", @"Probar Metal")
 #endif
         attributes:@{NSFontAttributeName : [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]}];
     playCfg.attributedTitle = playTitle;
@@ -333,17 +350,17 @@ static void start_diagnostics(void)
     [self.primaryButton addTarget:self action:@selector(test_metal) forControlEvents:UIControlEventTouchUpInside];
 #endif
 
-    UIButton* shareLogBtn = [self makeSmallHeroButton:@"Compartir log"
+    UIButton* shareLogBtn = [self makeSmallHeroButton:L(@"Share Log", @"Compartir log")
                                                 color:[UIColor colorWithRed:0.35 green:0.70 blue:1.0 alpha:1.0]
                                                action:@selector(share_log:)];
     shareLogBtn.enabled = diagnostic_log_url != nil;
 
-    UIButton* clearLogBtn = [self makeSmallHeroButton:@"Limpiar log"
+    UIButton* clearLogBtn = [self makeSmallHeroButton:L(@"Clear Log", @"Limpiar log")
                                                 color:[UIColor colorWithWhite:0.60 alpha:1.0]
                                                action:@selector(clear_log)];
     clearLogBtn.enabled = diagnostic_log_url != nil;
 
-    UIButton* resetBtn = [self makeSmallHeroButton:@"Restablecer"
+    UIButton* resetBtn = [self makeSmallHeroButton:L(@"Reset", @"Restablecer")
                                              color:[UIColor colorWithWhite:0.60 alpha:1.0]
                                             action:@selector(reset_preferences)];
 
@@ -353,7 +370,7 @@ static void start_diagnostics(void)
     utilityRow.axis = UILayoutConstraintAxisHorizontal;
     utilityRow.spacing = 14;
 
-    self.secondaryProbeButton = [self makeSmallHeroButton:@"Probar Metal"
+    self.secondaryProbeButton = [self makeSmallHeroButton:L(@"Test Metal", @"Probar Metal")
                                                     color:[UIColor colorWithWhite:0.52 alpha:1.0]
                                                    action:@selector(test_metal)];
 #ifndef BAKUGAN_HAS_GUEST
@@ -468,11 +485,11 @@ static void start_diagnostics(void)
 {
     if (count > 0) {
         NSString* sname = (style == 1) ? @"Xbox" : (style == 2) ? @"Nintendo" : @"PlayStation";
-        self.padStatusLabel.text = [NSString stringWithFormat:@"Mando: %@ (%@)",
-            name.length ? name : @"Conectado", sname];
+        self.padStatusLabel.text = [NSString stringWithFormat:L(@"Controller: %@ (%@)", @"Mando: %@ (%@)"),
+            name.length ? name : L(@"Connected", @"Conectado"), sname];
         self.padStatusLabel.textColor = [UIColor colorWithRed:0.35 green:0.88 blue:0.56 alpha:0.95];
     } else {
-        self.padStatusLabel.text = @"Control: táctil";
+        self.padStatusLabel.text = L(@"Control: Touch", @"Control: táctil");
         self.padStatusLabel.textColor = [UIColor colorWithRed:0.42 green:0.78 blue:1.0 alpha:0.95];
     }
 
@@ -671,15 +688,15 @@ static void start_diagnostics(void)
 
 - (void)buildSettingsInStack:(UIStackView*)stack
 {
-    // 1. Juego y Gráficos
-    [stack addArrangedSubview:[self sectionHeader:@"Juego y Gráficos"]];
+    // 1. Game & Graphics
+    [stack addArrangedSubview:[self sectionHeader:L(@"Game & Graphics", @"Juego y Gráficos")]];
 
     self.resPickerButton = [self makeMenuButton];
     self.upscalePickerButton = [self makeMenuButton];
     self.fxaaSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
     UISlider* shSl = nil;
     UILabel* shVal = nil;
-    UIView* shRow = [self sliderRowWithTitle:@"Nitidez (CAS)" min:0 max:100
+    UIView* shRow = [self sliderRowWithTitle:L(@"Sharpness (CAS)", @"Nitidez (CAS)") min:0 max:100
                                    outSlider:&shSl outValue:&shVal action:@selector(onSettingChanged)];
     self.sharpenSlider = shSl;
     self.sharpenValueLabel = shVal;
@@ -691,28 +708,28 @@ static void start_diagnostics(void)
     self.muteSwitch = [self makeSwitchWithAction:@selector(onMuteSwitchChanged)];
 
     [stack addArrangedSubview:[self cardWithRows:@[
-        [self rowWithTitle:@"Resolución interna" rightView:self.resPickerButton],
-        [self rowWithTitle:@"Reescalado" rightView:self.upscalePickerButton],
-        [self rowWithTitle:@"Suavizado (FXAA)" rightView:self.fxaaSwitch],
+        [self rowWithTitle:L(@"Internal Resolution", @"Resolución interna") rightView:self.resPickerButton],
+        [self rowWithTitle:L(@"Upscaling", @"Reescalado") rightView:self.upscalePickerButton],
+        [self rowWithTitle:L(@"Anti-Aliasing (FXAA)", @"Suavizado (FXAA)") rightView:self.fxaaSwitch],
         shRow,
-        [self rowWithTitle:@"Filtrado anisotrópico" rightView:self.anisoPickerButton],
-        [self rowWithTitle:@"Perfil de color" rightView:self.gradePickerButton],
-        [self rowWithTitle:@"Texturas HD" rightView:self.hdTexturesSwitch],
-        [self rowWithTitle:@"Idioma del juego" rightView:self.langPickerButton],
-        [self rowWithTitle:@"Silenciar sonido" rightView:self.muteSwitch],
+        [self rowWithTitle:L(@"Anisotropic Filtering", @"Filtrado anisotrópico") rightView:self.anisoPickerButton],
+        [self rowWithTitle:L(@"Color Profile", @"Perfil de color") rightView:self.gradePickerButton],
+        [self rowWithTitle:L(@"HD Textures", @"Texturas HD") rightView:self.hdTexturesSwitch],
+        [self rowWithTitle:L(@"Game Language", @"Idioma del juego") rightView:self.langPickerButton],
+        [self rowWithTitle:L(@"Mute Audio", @"Silenciar sonido") rightView:self.muteSwitch],
     ]]];
 
-    // 2. Pantalla y Rendimiento
-    [stack addArrangedSubview:[self sectionHeader:@"Pantalla y Rendimiento"]];
+    // 2. Display & Performance
+    [stack addArrangedSubview:[self sectionHeader:L(@"Display & Performance", @"Pantalla y Rendimiento")]];
     self.fillPickerButton = [self makeMenuButton];
     self.customViewportSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
     UISlider *szSl = nil, *pxSl = nil, *pySl = nil;
     UILabel *szVal = nil, *pxVal = nil, *pyVal = nil;
-    UIView* szRow = [self sliderRowWithTitle:@"Tamaño de imagen" min:50 max:100
+    UIView* szRow = [self sliderRowWithTitle:L(@"Picture Size", @"Tamaño de imagen") min:50 max:100
                                    outSlider:&szSl outValue:&szVal action:@selector(onSettingChanged)];
-    UIView* pxRow = [self sliderRowWithTitle:@"Posición horizontal" min:-20 max:20
+    UIView* pxRow = [self sliderRowWithTitle:L(@"Horizontal Position", @"Posición horizontal") min:-20 max:20
                                    outSlider:&pxSl outValue:&pxVal action:@selector(onSettingChanged)];
-    UIView* pyRow = [self sliderRowWithTitle:@"Posición vertical" min:-20 max:20
+    UIView* pyRow = [self sliderRowWithTitle:L(@"Vertical Position", @"Posición vertical") min:-20 max:20
                                    outSlider:&pySl outValue:&pyVal action:@selector(onSettingChanged)];
     self.sizeSlider = szSl; self.sizeValueLabel = szVal;
     self.posXSlider = pxSl; self.posXValueLabel = pxVal;
@@ -722,47 +739,50 @@ static void start_diagnostics(void)
     self.advancedLogsSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
 
     [stack addArrangedSubview:[self cardWithRows:@[
-        [self rowWithTitle:@"Ajuste de pantalla" rightView:self.fillPickerButton],
-        [self rowWithTitle:@"Vista personalizada" rightView:self.customViewportSwitch],
+        [self rowWithTitle:L(@"Screen Fit", @"Ajuste de pantalla") rightView:self.fillPickerButton],
+        [self rowWithTitle:L(@"Custom Viewport", @"Vista personalizada") rightView:self.customViewportSwitch],
         szRow,
         pxRow,
         pyRow,
-        [self rowWithTitle:@"Contador de FPS" rightView:self.fpsCounterSwitch],
-        [self rowWithTitle:@"HUD de rendimiento Metal" rightView:self.metalHUDSwitch],
-        [self rowWithTitle:@"Logs avanzados" rightView:self.advancedLogsSwitch],
+        [self rowWithTitle:L(@"FPS Counter", @"Contador de FPS") rightView:self.fpsCounterSwitch],
+        [self rowWithTitle:L(@"Metal Performance HUD", @"HUD de rendimiento Metal") rightView:self.metalHUDSwitch],
+        [self rowWithTitle:L(@"Advanced Logs", @"Logs avanzados") rightView:self.advancedLogsSwitch],
     ]]];
 
-    // 3. Controles y SIXAXIS
-    [stack addArrangedSubview:[self sectionHeader:@"Controles y SIXAXIS"]];
+    // 3. Controls & SIXAXIS
+    [stack addArrangedSubview:[self sectionHeader:L(@"Controls & SIXAXIS", @"Controles y SIXAXIS")]];
     self.promptPickerButton = [self makeMenuButton];
     self.autoHideTouchSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
     self.touchVisibleSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
     UISlider *opSl = nil, *sxSl = nil;
     UILabel *opVal = nil, *sxVal = nil;
-    UIView* opRow = [self sliderRowWithTitle:@"Opacidad táctil" min:25 max:100
+    UIView* opRow = [self sliderRowWithTitle:L(@"Touch Opacity", @"Opacidad táctil") min:25 max:100
                                    outSlider:&opSl outValue:&opVal action:@selector(onSettingChanged)];
     self.sixaxisModeButton = [self makeMenuButton];
-    UIView* sxRow = [self sliderRowWithTitle:@"Sensibilidad SIXAXIS" min:50 max:200
+    UIView* sxRow = [self sliderRowWithTitle:L(@"SIXAXIS Sensitivity", @"Sensibilidad SIXAXIS") min:50 max:200
                                    outSlider:&sxSl outValue:&sxVal action:@selector(onSettingChanged)];
     self.sixaxisInvertXSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
     self.touchOpacitySlider = opSl; self.touchOpacityValueLabel = opVal;
     self.sixaxisSensSlider = sxSl; self.sixaxisSensValueLabel = sxVal;
 
     [stack addArrangedSubview:[self cardWithRows:@[
-        [self rowWithTitle:@"Iconos de botones" rightView:self.promptPickerButton],
-        [self rowWithTitle:@"Ocultar táctil con mando" rightView:self.autoHideTouchSwitch],
-        [self rowWithTitle:@"Controles táctiles" rightView:self.touchVisibleSwitch],
+        [self rowWithTitle:L(@"Button Icons", @"Iconos de botones") rightView:self.promptPickerButton],
+        [self rowWithTitle:L(@"Hide Touch with Controller", @"Ocultar táctil con mando") rightView:self.autoHideTouchSwitch],
+        [self rowWithTitle:L(@"Touch Controls", @"Controles táctiles") rightView:self.touchVisibleSwitch],
         opRow,
-        [self rowWithTitle:@"Modo SIXAXIS" rightView:self.sixaxisModeButton],
+        [self rowWithTitle:L(@"SIXAXIS Mode", @"Modo SIXAXIS") rightView:self.sixaxisModeButton],
         sxRow,
-        [self rowWithTitle:@"Invertir eje X (SIXAXIS)" rightView:self.sixaxisInvertXSwitch],
+        [self rowWithTitle:L(@"Invert X Axis (SIXAXIS)", @"Invertir eje X (SIXAXIS)") rightView:self.sixaxisInvertXSwitch],
     ]]];
 
     UILabel* footnote = [UILabel new];
-    footnote.text =
-        @"Para Texturas HD copia la carpeta hd_textures en Archivos → Bakugan Metal. "
-        @"Para iconos Xbox/Nintendo copia button_prompts en esa misma carpeta raíz. "
-        @"Pulsa ⚙ durante la partida para recalibrar SIXAXIS o alternar opciones rápidas.";
+    footnote.text = L(
+        @"Copy romfs.img or the game folder into Files → Bakugan Metal. "
+        @"Place hd_textures or button_prompts in the same root folder if needed. "
+        @"Tap ⚙ in-game to recalibrate SIXAXIS or toggle quick options.",
+        @"Copia romfs.img o la carpeta game en Archivos → Bakugan Metal. "
+        @"Coloca hd_textures o button_prompts en esa misma carpeta raíz si los necesitas. "
+        @"Pulsa ⚙ durante la partida para recalibrar SIXAXIS o cambiar opciones rápidas.");
     footnote.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
     footnote.textColor = [UIColor colorWithWhite:0.46 alpha:1.0];
     footnote.numberOfLines = 0;
@@ -796,7 +816,7 @@ static void start_diagnostics(void)
     }];
 
     [self configureMenuButton:self.upscalePickerButton
-                      options:@[@[@"metalfx", @"MetalFX"], @[@"off", @"Desactivado"]]
+                      options:@[@[@"metalfx", @"MetalFX"], @[@"off", L(@"Off", @"Desactivado")]]
                  currentValue:[d stringForKey:kPrefUpscale]
                        onPick:^(NSString* val) {
         [NSUserDefaults.standardUserDefaults setObject:val forKey:kPrefUpscale];
@@ -813,7 +833,7 @@ static void start_diagnostics(void)
     }];
 
     [self configureMenuButton:self.gradePickerButton
-                      options:@[@[@"off", @"Original"], @[@"vivid", @"Vívido"], @[@"anime", @"Anime"]]
+                      options:@[@[@"off", @"Original"], @[@"vivid", L(@"Vivid", @"Vívido")], @[@"anime", @"Anime"]]
                  currentValue:[d stringForKey:kPrefGrade]
                        onPick:^(NSString* val) {
         [NSUserDefaults.standardUserDefaults setObject:val forKey:kPrefGrade];
@@ -822,7 +842,7 @@ static void start_diagnostics(void)
 
     [self configureMenuButton:self.langPickerButton
                       options:@[
-        @[@"auto", @"Automático"], @[@"es", @"Español"], @[@"en", @"English"],
+        @[@"auto", L(@"Auto", @"Automático")], @[@"es", @"Español"], @[@"en", @"English"],
         @[@"fr", @"Français"], @[@"de", @"Deutsch"], @[@"it", @"Italiano"],
         @[@"nl", @"Nederlands"], @[@"sv", @"Svenska"]
     ]
@@ -834,9 +854,9 @@ static void start_diagnostics(void)
 
     [self configureMenuButton:self.fillPickerButton
                       options:@[
-        @[@"fit", @"Ajustar (16:9)"],
-        @[@"fill", @"Llenar (recortar)"],
-        @[@"stretch", @"Estirar"],
+        @[@"fit", L(@"Fit (16:9)", @"Ajustar (16:9)")],
+        @[@"fill", L(@"Fill (Crop)", @"Llenar (recortar)")],
+        @[@"stretch", L(@"Stretch", @"Estirar")],
     ]
                  currentValue:[d stringForKey:kPrefScreenFill]
                        onPick:^(NSString* val) {
@@ -846,7 +866,7 @@ static void start_diagnostics(void)
 
     [self configureMenuButton:self.promptPickerButton
                       options:@[
-        @[@"auto", @"Automático"],
+        @[@"auto", L(@"Auto", @"Automático")],
         @[@"playstation", @"PlayStation"],
         @[@"xbox", @"Xbox"],
         @[@"nintendo", @"Nintendo"],
@@ -859,9 +879,9 @@ static void start_diagnostics(void)
 
     [self configureMenuButton:self.sixaxisModeButton
                       options:@[
-        @[@"hybrid", @"Híbrido (Gyro + R3)"],
-        @[@"sensors", @"Solo giroscopio"],
-        @[@"rstick", @"Solo stick derecho"],
+        @[@"hybrid", L(@"Hybrid (Gyro + R3)", @"Híbrido (Gyro + R3)")],
+        @[@"sensors", L(@"Gyro Only", @"Solo giroscopio")],
+        @[@"rstick", L(@"Right Stick Only", @"Solo stick derecho")],
     ]
                  currentValue:[d stringForKey:kPrefSixaxisMode]
                        onPick:^(NSString* val) {
@@ -962,7 +982,7 @@ static void start_diagnostics(void)
     if (f) {
         fclose(f);
         fprintf(stderr, "[launcher] Log reiniciado manualmente\n");
-        self.metalStatusLabel.text = @"Log limpio.";
+        self.metalStatusLabel.text = L(@"Log cleared.", @"Log limpio.");
     }
 }
 
@@ -977,7 +997,7 @@ static void start_diagnostics(void)
     bakugan_ios_set_mute(0);
     bakugan_ios_sync_movie_mute(0);
 #endif
-    self.metalStatusLabel.text = @"Ajustes restablecidos.";
+    self.metalStatusLabel.text = L(@"Settings reset.", @"Ajustes restablecidos.");
 }
 
 static NSUInteger count_files_with_prefix(NSURL* dir)
@@ -998,11 +1018,12 @@ static NSUInteger count_files_with_prefix(NSURL* dir)
         return;
 #endif
     self.gameELF = nil;
+    self.romfsImageURL = nil;
 #ifdef BAKUGAN_HAS_GUEST
     self.primaryButton.enabled = NO;
 #endif
     NSFileManager* files = NSFileManager.defaultManager;
-    fprintf(stderr, "[data] Scan (%s): game/PS3_GAME/USRDIR/EBOOT.elf\n",
+    fprintf(stderr, "[data] Scan (%s): romfs.img / game/PS3_GAME/USRDIR/EBOOT.elf\n",
             notification ? "foreground" : "startup");
     NSError* directory_error = nil;
     NSURL* documents = [files URLForDirectory:NSDocumentDirectory inDomain:NSUserDomainMask
@@ -1012,13 +1033,63 @@ static NSUInteger count_files_with_prefix(NSURL* dir)
                                     attributes:nil error:&directory_error]) {
         fprintf(stderr, "[data] Documents/game unavailable: %s\n",
                 directory_error.description.UTF8String ?: "unknown error");
-        self.dataStatusLabel.text = @"No se pudo abrir la carpeta game.";
+        self.dataStatusLabel.text = L(@"Could not open the game folder.", @"No se pudo abrir la carpeta game.");
         return;
     }
 
+    NSUInteger hdCount = count_files_with_prefix([documents URLByAppendingPathComponent:@"hd_textures"]);
+    if (!hdCount)
+        hdCount = count_files_with_prefix([documents URLByAppendingPathComponent:@"mods/hd_textures"]);
+    if (!hdCount)
+        hdCount = count_files_with_prefix([NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"hd_textures"]);
+    NSUInteger promptCount = count_files_with_prefix([documents URLByAppendingPathComponent:@"button_prompts/xbox"]) +
+                             count_files_with_prefix([documents URLByAppendingPathComponent:@"button_prompts/nintendo"]);
+    if (!promptCount) {
+        promptCount = count_files_with_prefix([NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"button_prompts/xbox"]) +
+                      count_files_with_prefix([NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"button_prompts/nintendo"]);
+    }
+
+    UIImage* bundleIcon = [UIImage imageNamed:@"AppIcon.png"] ?: [UIImage imageNamed:@"AppIcon60x60@3x.png"];
+
+#ifdef BAKUGAN_HAS_GUEST
+    NSURL* romfs = [documents URLByAppendingPathComponent:@"romfs.img" isDirectory:NO];
+    NSNumber* romfs_is_file = nil;
+    if ([romfs getResourceValue:&romfs_is_file forKey:NSURLIsRegularFileKey error:nil] &&
+        romfs_is_file.boolValue && [files isReadableFileAtPath:romfs.path] &&
+        bakugan_ios_romfs_mount(romfs.fileSystemRepresentation) == 0) {
+        int is_dir = 0;
+        uint64_t elf_bytes = 0;
+        if (bakugan_ios_romfs_lookup("PS3_GAME/USRDIR/EBOOT.elf", NULL, &is_dir, NULL, &elf_bytes) == 0 &&
+            !is_dir && elf_bytes == 7144736u) {
+            UIImage* discIcon = nil;
+            uint8_t* iconBuf = NULL;
+            size_t iconSize = 0;
+            if (bakugan_ios_romfs_read_all("PS3_GAME/ICON0.PNG", &iconBuf, &iconSize) == 0 && iconBuf && iconSize) {
+                NSData* iconData = [NSData dataWithBytesNoCopy:iconBuf length:iconSize freeWhenDone:YES];
+                discIcon = [UIImage imageWithData:iconData];
+            } else {
+                free(iconBuf);
+            }
+            self.heroIcon.image = discIcon ?: (bundleIcon ?: [UIImage systemImageNamed:@"flame.circle.fill"]);
+            self.romfsImageURL = romfs;
+            self.primaryButton.enabled = YES;
+            fprintf(stderr, "[data] romfs.img ready (%llu ELF bytes) hd=%lu prompts=%lu\n",
+                    (unsigned long long)elf_bytes, (unsigned long)hdCount, (unsigned long)promptCount);
+            if (hdCount || promptCount) {
+                self.dataStatusLabel.text = [NSString stringWithFormat:
+                    L(@"Ready (romfs.img) · HD: %lu · Icons: %lu", @"Listo (romfs.img) · HD: %lu · Iconos: %lu"),
+                    (unsigned long)hdCount, (unsigned long)promptCount];
+            } else {
+                self.dataStatusLabel.text = L(@"Ready to play (romfs.img).", @"Datos listos para jugar (romfs.img).");
+            }
+            return;
+        }
+        bakugan_ios_romfs_unmount();
+    }
+#endif
+
     NSURL* title = [game URLByAppendingPathComponent:@"PS3_GAME" isDirectory:YES];
     NSURL* icon = [title URLByAppendingPathComponent:@"ICON0.PNG" isDirectory:NO];
-    UIImage* bundleIcon = [UIImage imageNamed:@"AppIcon.png"] ?: [UIImage imageNamed:@"AppIcon60x60@3x.png"];
     UIImage* discIcon = [UIImage imageWithContentsOfFile:icon.path];
     if (discIcon) {
         self.heroIcon.image = discIcon;
@@ -1037,20 +1108,10 @@ static NSUInteger count_files_with_prefix(NSURL* dir)
         fprintf(stderr, "[data] ELF unavailable: PS3_GAME=%d USRDIR=%d regular=%d error=%s\n",
                 [files fileExistsAtPath:title.path], [files fileExistsAtPath:usrdir.path],
                 is_file.boolValue, file_error.description.UTF8String ?: "none");
-        self.dataStatusLabel.text = @"Copia PS3_GAME en Archivos → Bakugan Metal → game.";
+        self.dataStatusLabel.text = L(
+            @"Copy romfs.img or game/PS3_GAME into Files → Bakugan Metal.",
+            @"Copia romfs.img o game/PS3_GAME en Archivos → Bakugan Metal.");
         return;
-    }
-
-    NSUInteger hdCount = count_files_with_prefix([documents URLByAppendingPathComponent:@"hd_textures"]);
-    if (!hdCount)
-        hdCount = count_files_with_prefix([documents URLByAppendingPathComponent:@"mods/hd_textures"]);
-    if (!hdCount)
-        hdCount = count_files_with_prefix([NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"hd_textures"]);
-    NSUInteger promptCount = count_files_with_prefix([documents URLByAppendingPathComponent:@"button_prompts/xbox"]) +
-                             count_files_with_prefix([documents URLByAppendingPathComponent:@"button_prompts/nintendo"]);
-    if (!promptCount) {
-        promptCount = count_files_with_prefix([NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"button_prompts/xbox"]) +
-                      count_files_with_prefix([NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"button_prompts/nintendo"]);
     }
 
     NSNumber* elf_size = nil;
@@ -1061,14 +1122,15 @@ static NSUInteger count_files_with_prefix(NSURL* dir)
     self.gameELF = elf;
 #ifdef BAKUGAN_HAS_GUEST
     if (hdCount || promptCount) {
-        self.dataStatusLabel.text = [NSString stringWithFormat:@"Listo · HD: %lu · Iconos: %lu",
+        self.dataStatusLabel.text = [NSString stringWithFormat:
+            L(@"Ready · HD: %lu · Icons: %lu", @"Listo · HD: %lu · Iconos: %lu"),
             (unsigned long)hdCount, (unsigned long)promptCount];
     } else {
-        self.dataStatusLabel.text = @"Datos listos para jugar.";
+        self.dataStatusLabel.text = L(@"Ready to play.", @"Datos listos para jugar.");
     }
     self.primaryButton.enabled = YES;
 #else
-    self.dataStatusLabel.text = @"Datos detectados. Ejecuta la prueba Metal.";
+    self.dataStatusLabel.text = L(@"Game data detected. Run the Metal test.", @"Datos detectados. Ejecuta la prueba Metal.");
 #endif
 }
 
@@ -1088,7 +1150,7 @@ static NSUInteger count_files_with_prefix(NSURL* dir)
     [self.view layoutIfNeeded];
     const char* error = bakugan_metal_probe((__bridge void*)self.surface.layer);
     self.metalStatusLabel.text = error ? [NSString stringWithUTF8String:error] :
-        @"Píxel RSX verificado. Metal activo.";
+        L(@"RSX pixel verified. Metal active.", @"Píxel RSX verificado. Metal activo.");
     fprintf(stderr, "[launcher] Metal probe: %s\n", self.metalStatusLabel.text.UTF8String);
 }
 
@@ -1342,12 +1404,12 @@ static int sixaxis_mode_code(NSString* pref)
 - (void)openInGameQuickMenuFromView:(UIView*)source
 {
     NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
-    UIAlertController* menu = [UIAlertController alertControllerWithTitle:@"Opciones rápidas"
+    UIAlertController* menu = [UIAlertController alertControllerWithTitle:L(@"Quick Options", @"Opciones rápidas")
                                                                   message:nil
                                                            preferredStyle:UIAlertControllerStyleActionSheet];
 
     __weak typeof(self) weakSelf = self;
-    [menu addAction:[UIAlertAction actionWithTitle:@"Recalibrar giroscopio SIXAXIS"
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Recalibrate SIXAXIS Gyro", @"Recalibrar giroscopio SIXAXIS")
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
         (void)action;
@@ -1355,9 +1417,9 @@ static int sixaxis_mode_code(NSString* pref)
     }]];
 
     NSString* curSixaxis = [d stringForKey:kPrefSixaxisMode] ?: @"hybrid";
-    NSString* curSixaxisTitle = [curSixaxis isEqualToString:@"sensors"] ? @"Modo SIXAXIS: Solo giroscopio"
-                              : [curSixaxis isEqualToString:@"rstick"]  ? @"Modo SIXAXIS: Solo stick derecho"
-                                                                        : @"Modo SIXAXIS: Híbrido";
+    NSString* curSixaxisTitle = [curSixaxis isEqualToString:@"sensors"] ? L(@"SIXAXIS Mode: Gyro Only", @"Modo SIXAXIS: Solo giroscopio")
+                              : [curSixaxis isEqualToString:@"rstick"]  ? L(@"SIXAXIS Mode: Right Stick Only", @"Modo SIXAXIS: Solo stick derecho")
+                                                                        : L(@"SIXAXIS Mode: Hybrid", @"Modo SIXAXIS: Híbrido");
     [menu addAction:[UIAlertAction actionWithTitle:curSixaxisTitle
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
@@ -1373,10 +1435,10 @@ static int sixaxis_mode_code(NSString* pref)
     }]];
 
     NSString* curPrompt = [d stringForKey:kPrefButtonPrompts] ?: @"auto";
-    NSString* curPromptTitle = [NSString stringWithFormat:@"Iconos: %@",
+    NSString* curPromptTitle = [NSString stringWithFormat:L(@"Icons: %@", @"Iconos: %@"),
         [curPrompt isEqualToString:@"xbox"] ? @"Xbox" :
         [curPrompt isEqualToString:@"nintendo"] ? @"Nintendo" :
-        [curPrompt isEqualToString:@"playstation"] ? @"PlayStation" : @"Automático"];
+        [curPrompt isEqualToString:@"playstation"] ? @"PlayStation" : L(@"Auto", @"Automático")];
     [menu addAction:[UIAlertAction actionWithTitle:curPromptTitle
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
@@ -1393,7 +1455,8 @@ static int sixaxis_mode_code(NSString* pref)
     }]];
 
     const BOOL touchOn = self.touchOverlay.controlsVisible;
-    [menu addAction:[UIAlertAction actionWithTitle:touchOn ? @"Controles táctiles: Visibles" : @"Controles táctiles: Ocultos"
+    [menu addAction:[UIAlertAction actionWithTitle:touchOn ? L(@"Touch Controls: Visible", @"Controles táctiles: Visibles")
+                                                           : L(@"Touch Controls: Hidden", @"Controles táctiles: Ocultos")
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
         (void)action;
@@ -1404,7 +1467,8 @@ static int sixaxis_mode_code(NSString* pref)
     }]];
 
     const BOOL muted = bakugan_ios_is_muted() != 0;
-    [menu addAction:[UIAlertAction actionWithTitle:muted ? @"Sonido: Silenciado (activar)" : @"Sonido: Activo (silenciar)"
+    [menu addAction:[UIAlertAction actionWithTitle:muted ? L(@"Sound: Muted (Enable)", @"Sonido: Silenciado (activar)")
+                                                         : L(@"Sound: Active (Mute)", @"Sonido: Activo (silenciar)")
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
         (void)action;
@@ -1415,7 +1479,7 @@ static int sixaxis_mode_code(NSString* pref)
         weakSelf.muteSwitch.on = next;
     }]];
 
-    [menu addAction:[UIAlertAction actionWithTitle:@"Opacidad táctil: 45 %"
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Touch Opacity: 45%", @"Opacidad táctil: 45 %")
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
         (void)action;
@@ -1425,7 +1489,7 @@ static int sixaxis_mode_code(NSString* pref)
         [weakSelf syncValueLabels];
     }]];
 
-    [menu addAction:[UIAlertAction actionWithTitle:@"Opacidad táctil: 85 %"
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Touch Opacity: 85%", @"Opacidad táctil: 85 %")
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
         (void)action;
@@ -1435,7 +1499,7 @@ static int sixaxis_mode_code(NSString* pref)
         [weakSelf syncValueLabels];
     }]];
 
-    [menu addAction:[UIAlertAction actionWithTitle:@"Cerrar" style:UIAlertActionStyleCancel handler:nil]];
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Close", @"Cerrar") style:UIAlertActionStyleCancel handler:nil]];
     menu.popoverPresentationController.sourceView = source;
     menu.popoverPresentationController.sourceRect = source.bounds;
     [self presentViewController:menu animated:YES completion:nil];
@@ -1494,15 +1558,41 @@ static void ios_memory_mb(double* phys_mb, double* avail_mb)
 
 - (void)start_game
 {
-    NSURL* elf = self.gameELF;
-    if (!matches_pal_elf(elf)) {
-        fprintf(stderr, "[launcher] ELF validation failed for BLES00758\n");
-        self.dataStatusLabel.text = @"El ELF descifrado no coincide con BLES00758.";
-        return;
-    }
     NSURL* support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
                                                            inDomains:NSUserDomainMask].firstObject;
     NSURL* data = [support URLByAppendingPathComponent:@"Bakugan" isDirectory:YES];
+    NSURL* elf = self.gameELF;
+
+    if (self.romfsImageURL) {
+        if (!bakugan_ios_romfs_is_mounted() &&
+            bakugan_ios_romfs_mount(self.romfsImageURL.fileSystemRepresentation) != 0) {
+            self.dataStatusLabel.text = L(@"Failed to mount romfs.img.", @"No se pudo montar romfs.img.");
+            return;
+        }
+        int is_dir = 0;
+        uint64_t elf_bytes = 0;
+        if (bakugan_ios_romfs_lookup("PS3_GAME/USRDIR/EBOOT.elf", NULL, &is_dir, NULL, &elf_bytes) != 0 ||
+            is_dir || elf_bytes == 0) {
+            self.dataStatusLabel.text = L(@"EBOOT.elf not found inside romfs.img.", @"No se encontró EBOOT.elf en romfs.img.");
+            return;
+        }
+        NSURL* cachedElf = [data URLByAppendingPathComponent:@"cache/PS3_GAME/USRDIR/EBOOT.elf" isDirectory:NO];
+        NSNumber* existingSize = nil;
+        [cachedElf getResourceValue:&existingSize forKey:NSURLFileSizeKey error:nil];
+        if (!existingSize || existingSize.unsignedLongLongValue != elf_bytes || !matches_pal_elf(cachedElf)) {
+            if (bakugan_ios_romfs_extract("PS3_GAME/USRDIR/EBOOT.elf", cachedElf.fileSystemRepresentation) != 0) {
+                self.dataStatusLabel.text = L(@"Could not extract EBOOT.elf from romfs.img.", @"No se pudo extraer EBOOT.elf de romfs.img.");
+                return;
+            }
+        }
+        elf = cachedElf;
+    }
+
+    if (!matches_pal_elf(elf)) {
+        fprintf(stderr, "[launcher] ELF validation failed for BLES00758\n");
+        self.dataStatusLabel.text = L(@"Decrypted ELF does not match BLES00758.", @"El ELF descifrado no coincide con BLES00758.");
+        return;
+    }
 
     [self applyRuntimeEnvironment];
 
@@ -1583,7 +1673,8 @@ static void ios_memory_mb(double* phys_mb, double* avail_mb)
                 [self setNeedsStatusBarAppearanceUpdate];
                 [self setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
                 self.metalStatusLabel.text = [NSString stringWithFormat:
-                    @"Sesión terminada (%d). Reinicia antes de volver a jugar.", status];
+                    L(@"Session ended (%d). Restart app before playing again.",
+                      @"Sesión terminada (%d). Reinicia antes de volver a jugar."), status];
             });
         }
     }];

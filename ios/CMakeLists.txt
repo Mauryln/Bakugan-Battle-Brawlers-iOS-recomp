@@ -18,6 +18,7 @@ endif()
 add_executable(BakuganMetal MACOSX_BUNDLE
     native/main.m
     native/metal_probe.c
+    native/ios_romfs.c
 )
 target_include_directories(BakuganMetal PRIVATE "${PS3RECOMP_DIR}/libs/video" "${PS3RECOMP_DIR}/include")
 target_link_libraries(BakuganMetal PRIVATE "-framework UIKit" "-framework MetalFX")

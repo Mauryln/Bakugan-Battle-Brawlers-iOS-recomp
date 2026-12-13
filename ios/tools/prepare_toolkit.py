@@ -578,6 +578,19 @@ replace(
 )
 replace(
     engine_h,
+    """typedef struct rsx_be_sampler_desc {
+    u8  min_linear, mag_linear, mip_linear, mip_present;
+    u8  wrap_s, wrap_t, wrap_r;
+    float min_lod, max_lod;
+} rsx_be_sampler_desc;""",
+    """typedef struct rsx_be_sampler_desc {
+    u8  min_linear, mag_linear, mip_linear, mip_present;
+    u8  wrap_s, wrap_t, wrap_r, border_color;
+    float min_lod, max_lod;
+} rsx_be_sampler_desc;""",
+)
+replace(
+    engine_h,
     "u32  rsx_draw_engine_readback_center(void);",
     """u32  rsx_draw_engine_readback_center(void);
 
@@ -587,7 +600,8 @@ typedef int (*rsx_eng_tex_override_fn)(
     const u8** out_data, u32* out_is_bc7, int* out_prompt_eligible,
     void** out_free_ptr);
 void rsx_draw_engine_set_tex_override(rsx_eng_tex_override_fn fn);
-void rsx_draw_engine_bump_prompt_gen(void);""",
+void rsx_draw_engine_bump_prompt_gen(void);
+u32  rsx_draw_engine_vp_cb_serial(void);""",
 )
 replace(
     engine,
@@ -773,6 +787,45 @@ replace(
 )
 replace(
     engine,
+    """static u32 sink_bind_textures(""",
+    """u32 rsx_draw_engine_vp_cb_serial(void)
+{
+    return g.vp_cb_serial;
+}
+
+static u8 eng_border_color_code(u32 bc)
+{
+    if (((bc >> 16) & 255u) >= 128u || ((bc >> 8) & 255u) >= 128u || (bc & 255u) >= 128u)
+        return 2u;
+    if ((bc >> 24) >= 128u)
+        return 1u;
+    return 0u;
+}
+
+static void eng_log_shadow_border(u32 unit, const rsx_dsp_texture* t, u8 bc)
+{
+    static int logs;
+    if (PS3_LOG_FIRST(logs, 4))
+        fprintf(stderr, "[RSX shadow] unit=%u wrap=(%u,%u) border=0x%08X -> bc=%u\\n",
+                unit, t->wrap & 0xFu, (t->wrap >> 8) & 0xFu, t->border_color, (u32)bc);
+}
+
+static u32 sink_bind_textures(""",
+)
+replace(
+    engine,
+    "        eng_decode_sampler(t.filter, t.wrap, t.control0, &samplers[u]);",
+    """        eng_decode_sampler(t.filter, t.wrap, t.control0, &samplers[u]);
+        samplers[u].border_color = eng_border_color_code(t.border_color);""",
+)
+replace(
+    engine,
+    "        eng_decode_sampler(vt.filter, vt.wrap, vt.control0, &samplers[u]);",
+    """        eng_decode_sampler(vt.filter, vt.wrap, vt.control0, &samplers[u]);
+        samplers[u].border_color = eng_border_color_code(vt.border_color);""",
+)
+replace(
+    engine,
     """    ENG_HASH_FIELD(bs_zpass);
     ENG_HASH_FIELD(depth_bounds_test);
 #undef ENG_HASH_FIELD""",
@@ -796,6 +849,7 @@ replace(
                     samplers[u].mag_linear = 0;
                     samplers[u].mip_linear = 0;
                     samplers[u].mip_present = 0;
+                    eng_log_shadow_border(u, &t, samplers[u].border_color);
                     textures[u] = snap;
                     continue;
                 }
@@ -823,12 +877,32 @@ replace(
                         samplers[u].mag_linear = 0;
                         samplers[u].mip_linear = 0;
                         samplers[u].mip_present = 0;
+                        eng_log_shadow_border(u, &t, samplers[u].border_color);
                         textures[u] = snap;
                     }
                     break;
                 }
             if (textures[u]) continue;
         }""",
+)
+replace(
+    engine,
+    """    memcpy(g.vp_cb, g.rsx.constants, RSX_DSP_NUM_CONSTANTS * 16u);
+    memcpy(g.vp_cb + RSX_DSP_NUM_CONSTANTS * 16u, xf, sizeof xf);""",
+    """    { int cb_dirty = 0;
+      if (!g.vp_cb_valid || g.vp_cb_gen != g.rsx.constants_gen) {
+          memcpy(g.vp_cb, g.rsx.constants, RSX_DSP_NUM_CONSTANTS * 16u);
+          g.vp_cb_gen = g.rsx.constants_gen;
+          g.vp_cb_valid = 1;
+          cb_dirty = 1;
+      }
+      if (!g.vp_cb_xf_valid || memcmp(g.vp_cb_xf, xf, sizeof xf) != 0) {
+          memcpy(g.vp_cb_xf, xf, sizeof xf);
+          memcpy(g.vp_cb + RSX_DSP_NUM_CONSTANTS * 16u, xf, sizeof xf);
+          g.vp_cb_xf_valid = 1;
+          cb_dirty = 1;
+      }
+      if (cb_dirty || !g.vp_cb_serial) g.vp_cb_serial++; }""",
 )
 replace(
     engine,
@@ -1551,7 +1625,12 @@ replace(
     u32 n_pipelines;
     u16 pipe_ht[16384];
     u16 tex_ht[4096];
-    eng_display_buffer display_buffers[8];""",
+    eng_display_buffer display_buffers[8];
+    u32 vp_cb_gen;
+    float vp_cb_xf[8];
+    u8 vp_cb_xf_valid;
+    u8 vp_cb_valid;
+    u32 vp_cb_serial;""",
 )
 replace(
     engine,
@@ -1935,7 +2014,8 @@ static u32 s_eng_stage_used, s_eng_stage_cap;
 static id<MTLBuffer> s_eng_stage_buf[MTL_MAX_INFLIGHT];
 static id<MTLBuffer> s_eng_sync_stage_buf;
 static u32 s_eng_stage_ring_idx;
-static u32 s_eng_last_vs_cb_off, s_eng_last_vs_cb_bytes;""",
+static u32 s_eng_last_vs_cb_off, s_eng_last_vs_cb_bytes, s_eng_last_vs_cb_serial;
+extern u32 rsx_draw_engine_vp_cb_serial(void);""",
 )
 replace(
     backend,
@@ -2188,6 +2268,23 @@ replace(
 )
 replace(
     backend,
+    """                  | ((u64)(u32)(d->min_lod * 256.0f) << 16)
+                  | ((u64)(u32)(d->max_lod * 256.0f) << 32);""",
+    """                  | ((u64)((u32)(d->min_lod * 256.0f) & 0xFFFFu) << 16)
+                  | ((u64)((u32)(d->max_lod * 256.0f) & 0xFFFFu) << 32)
+                  | ((u64)d->border_color << 48);""",
+)
+replace(
+    backend,
+    """    sd.rAddressMode = gcm_wrap_to_metal(d->wrap_r);
+    sd.borderColor  = MTLSamplerBorderColorTransparentBlack;""",
+    """    sd.rAddressMode = gcm_wrap_to_metal(d->wrap_r);
+    sd.borderColor  = (d->border_color == 2u) ? MTLSamplerBorderColorOpaqueWhite
+                   : (d->border_color == 1u) ? MTLSamplerBorderColorOpaqueBlack
+                                             : MTLSamplerBorderColorTransparentBlack;""",
+)
+replace(
+    backend,
     """    s_eng_samp[slot].samp = s;
     return slot;
 }""",
@@ -2207,11 +2304,20 @@ replace(
     """static void eng_bind_vs_constants(void* user, const void* data, u32 bytes)
 {
     (void)user;
+    const u32 cur_serial = rsx_draw_engine_vp_cb_serial();
+    if (bytes && bytes == s_eng_last_vs_cb_bytes && cur_serial &&
+        s_eng_last_vs_cb_serial == cur_serial &&
+        (u64)s_eng_last_vs_cb_off + bytes <= s_eng_stage_used) {
+        s_eng_pending.vs_cb_off = s_eng_last_vs_cb_off;
+        s_eng_pending.vs_cb_bytes = bytes;
+        return;
+    }
     if (bytes && bytes == s_eng_last_vs_cb_bytes &&
         (u64)s_eng_last_vs_cb_off + bytes <= s_eng_stage_used &&
         memcmp(data, s_eng_stage + s_eng_last_vs_cb_off, bytes) == 0) {
         s_eng_pending.vs_cb_off = s_eng_last_vs_cb_off;
         s_eng_pending.vs_cb_bytes = bytes;
+        s_eng_last_vs_cb_serial = cur_serial;
         return;
     }
     if (!eng_stage_copy(data, bytes, &s_eng_pending.vs_cb_off)) bytes = 0;
@@ -2219,6 +2325,7 @@ replace(
     if (bytes) {
         s_eng_last_vs_cb_off = s_eng_pending.vs_cb_off;
         s_eng_last_vs_cb_bytes = bytes;
+        s_eng_last_vs_cb_serial = cur_serial;
     }
 }""",
 )
@@ -2399,6 +2506,7 @@ replace(
     """        s_eng_rec_count  = 0;
         s_eng_stage_used = 0;
         s_eng_last_vs_cb_bytes = 0;
+        s_eng_last_vs_cb_serial = 0;
         eng_collect_retired_objects();""",
 )
 replace(
@@ -2436,4 +2544,583 @@ replace(
 #else
     uintptr_t brk_now = (uintptr_t)sbrk(0);
 #endif""",
+)
+
+dispatch_h = root / "libs/video/rsx_dispatch.h"
+dispatch_c = root / "libs/video/rsx_dispatch.c"
+replace(
+    dispatch_h,
+    "    u32 constants[RSX_DSP_NUM_CONSTANTS][4]; /* vec4 f32 bit patterns       */",
+    """    u32 constants[RSX_DSP_NUM_CONSTANTS][4]; /* vec4 f32 bit patterns       */
+    u32 constants_gen;""",
+)
+replace(
+    dispatch_c,
+    "    memcpy(rsx->constants, words, count * sizeof(u32));\n}",
+    """    memcpy(rsx->constants, words, count * sizeof(u32));
+    rsx->constants_gen++;
+}""",
+)
+replace(
+    dispatch_c,
+    """        if (slot < RSX_DSP_NUM_CONSTANTS)
+            rsx->constants[slot][word & 3] = arg;""",
+    """        if (slot < RSX_DSP_NUM_CONSTANTS) {
+            rsx->constants[slot][word & 3] = arg;
+            rsx->constants_gen++;
+        }""",
+)
+
+vcompact = root / "libs/video/rsx_vertex_compact.c"
+replace(
+    vcompact,
+    "#include <string.h>\n",
+    """#include <string.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+""",
+)
+replace(
+    vcompact,
+    """static float rsx_compact_be_f16(const u8* p)
+{
+    const u16 h = (u16)((p[0] << 8) | p[1]);
+    const u32 sign = (u32)(h >> 15) << 31;
+    const u32 exp = (h >> 10) & 0x1F;
+    const u32 man = h & 0x3FF;
+    u32 out;
+    if (exp == 0)
+        out = sign;
+    else if (exp == 31)
+        out = sign | 0x7F800000u | (man << 13);
+    else
+        out = sign | ((exp + 112) << 23) | (man << 13);
+    float f;
+    memcpy(&f, &out, sizeof(f));
+    return f;
+}
+
+int rsx_vertex_decode_element(
+    u32 type, u32 size, const u8* source, float out[4])
+{
+    if (!source || !out)
+        return 0;
+    out[0] = out[1] = out[2] = 0.0f;
+    out[3] = 1.0f;
+    for (u32 component = 0; component < size && component < 4;
+         component++) {
+        switch (type) {
+        case RSX_VTX_TYPE_FLOAT:
+            out[component] = rsx_compact_be_f32(source + component * 4);
+            break;
+        case RSX_VTX_TYPE_HALF:
+            out[component] = rsx_compact_be_f16(source + component * 2);
+            break;
+        case RSX_VTX_TYPE_UNORM8:
+            out[component] = source[component] / 255.0f;
+            break;
+        case RSX_VTX_TYPE_UINT8:
+            out[component] = (float)source[component];
+            break;
+        case RSX_VTX_TYPE_SNORM16: {
+            const s16 value = (s16)(
+                (source[component * 2] << 8) | source[component * 2 + 1]);
+            out[component] = value / 32767.0f;
+            break;
+        }
+        case RSX_VTX_TYPE_SINT16: {
+            const s16 value = (s16)(
+                (source[component * 2] << 8) | source[component * 2 + 1]);
+            out[component] = (float)value;
+            break;
+        }
+        case RSX_VTX_TYPE_CMP32: {
+            const u32 word =
+                ((u32)source[0] << 24) | ((u32)source[1] << 16) |
+                ((u32)source[2] << 8) | (u32)source[3];
+            s32 x = (s32)(word & 0x7FF);
+            s32 y = (s32)((word >> 11) & 0x7FF);
+            s32 z = (s32)((word >> 22) & 0x3FF);
+            if (x & 0x400) x -= 0x800;
+            if (y & 0x400) y -= 0x800;
+            if (z & 0x200) z -= 0x400;
+            out[0] = (float)x / 1023.0f;
+            out[1] = (float)y / 1023.0f;
+            out[2] = (float)z / 511.0f;
+            out[3] = 1.0f;
+            return 1;
+        }
+        default:
+            return 0;
+        }
+    }
+    return 1;
+}""",
+    """#if !defined(__aarch64__)
+static float rsx_compact_be_f16(const u8* p)
+{
+    const u16 h = (u16)((p[0] << 8) | p[1]);
+    const u32 sign = (u32)(h >> 15) << 31;
+    const u32 exp = (h >> 10) & 0x1F;
+    const u32 man = h & 0x3FF;
+    u32 out;
+    if (exp == 0)
+        out = sign;
+    else if (exp == 31)
+        out = sign | 0x7F800000u | (man << 13);
+    else
+        out = sign | ((exp + 112) << 23) | (man << 13);
+    float f;
+    memcpy(&f, &out, sizeof(f));
+    return f;
+}
+#endif
+
+int rsx_vertex_decode_element(
+    u32 type, u32 size, const u8* source, float out[4])
+{
+    if (!source || !out)
+        return 0;
+    const u32 count = size < 4u ? size : 4u;
+    out[0] = out[1] = out[2] = 0.0f;
+    out[3] = 1.0f;
+    if (!count)
+        return 1;
+    switch (type) {
+    case RSX_VTX_TYPE_FLOAT:
+#if defined(__aarch64__)
+        if (count == 4u) {
+            vst1q_f32(out, vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(source))));
+            return 1;
+        }
+#endif
+        for (u32 i = 0; i < count; i++)
+            out[i] = rsx_compact_be_f32(source + i * 4u);
+        return 1;
+    case RSX_VTX_TYPE_HALF:
+#if defined(__aarch64__)
+        for (u32 i = 0; i < count; i++) {
+            u16 h;
+            memcpy(&h, source + i * 2u, 2u);
+            h = __builtin_bswap16(h);
+            __fp16 hf;
+            memcpy(&hf, &h, 2u);
+            out[i] = (float)hf;
+        }
+#else
+        for (u32 i = 0; i < count; i++)
+            out[i] = rsx_compact_be_f16(source + i * 2u);
+#endif
+        return 1;
+    case RSX_VTX_TYPE_UNORM8: {
+        const float k = 1.0f / 255.0f;
+        for (u32 i = 0; i < count; i++)
+            out[i] = (float)source[i] * k;
+        return 1;
+    }
+    case RSX_VTX_TYPE_UINT8:
+        for (u32 i = 0; i < count; i++)
+            out[i] = (float)source[i];
+        return 1;
+    case RSX_VTX_TYPE_SNORM16: {
+        const float k = 1.0f / 32767.0f;
+        for (u32 i = 0; i < count; i++) {
+            const s16 value = (s16)((source[i * 2u] << 8) | source[i * 2u + 1u]);
+            out[i] = (float)value * k;
+        }
+        return 1;
+    }
+    case RSX_VTX_TYPE_SINT16:
+        for (u32 i = 0; i < count; i++) {
+            const s16 value = (s16)((source[i * 2u] << 8) | source[i * 2u + 1u]);
+            out[i] = (float)value;
+        }
+        return 1;
+    case RSX_VTX_TYPE_CMP32: {
+        const u32 word =
+            ((u32)source[0] << 24) | ((u32)source[1] << 16) |
+            ((u32)source[2] << 8) | (u32)source[3];
+        s32 x = (s32)(word & 0x7FF);
+        s32 y = (s32)((word >> 11) & 0x7FF);
+        s32 z = (s32)((word >> 22) & 0x3FF);
+        if (x & 0x400) x -= 0x800;
+        if (y & 0x400) y -= 0x800;
+        if (z & 0x200) z -= 0x400;
+        out[0] = (float)x * (1.0f / 1023.0f);
+        out[1] = (float)y * (1.0f / 1023.0f);
+        out[2] = (float)z * (1.0f / 511.0f);
+        out[3] = 1.0f;
+        return 1;
+    }
+    default:
+        return 0;
+    }
+}""",
+)
+replace(
+    vcompact,
+    """        const u32 element = rsx_vertex_element_index(
+            ref->vertex_id, ref->base_index, fetch->desc.frequency,
+            (plan->divider_mask >> attr) & 1u);""",
+    """        const u32 element = (fetch->desc.frequency <= 1u)
+            ? (ref->vertex_id + ref->base_index)
+            : rsx_vertex_element_index(
+                ref->vertex_id, ref->base_index, fetch->desc.frequency,
+                (plan->divider_mask >> attr) & 1u);""",
+)
+
+ppu_fs = root / "runtime/ppu/ppu_fs.cpp"
+replace(
+    ppu_fs,
+    """#define FS_MAX 256
+static FILE* g_files[FS_MAX];
+static uint8_t g_fd_usm[FS_MAX];
+static char    g_fd_path[FS_MAX][192];   /* guest path per fd (diagnostics) */   /* 1 if this fd is an open .usm movie (read tracker) */
+static DIR*  g_dirs[FS_MAX];
+static char  g_dir_path[FS_MAX][1024];   /* host path per open dir (for readdir stat) */
+
+static int fd_alloc_file(FILE* f)
+{
+    for (int i = 3; i < FS_MAX; i++) if (!g_files[i] && !g_dirs[i]) { g_files[i] = f; return i; }
+    return -1;
+}
+static int fd_alloc_dir(DIR* d)
+{
+    for (int i = 3; i < FS_MAX; i++) if (!g_files[i] && !g_dirs[i]) { g_dirs[i] = d; return i; }
+    return -1;
+}""",
+    """#define FS_MAX 256
+static FILE* g_files[FS_MAX];
+static uint8_t g_fd_usm[FS_MAX];
+static char    g_fd_path[FS_MAX][192];   /* guest path per fd (diagnostics) */   /* 1 if this fd is an open .usm movie (read tracker) */
+static DIR*  g_dirs[FS_MAX];
+static char  g_dir_path[FS_MAX][1024];   /* host path per open dir (for readdir stat) */
+
+#if defined(__APPLE__)
+extern "C" {
+int bakugan_ios_romfs_is_mounted(void);
+int bakugan_ios_romfs_lookup(const char* rel_path, uint32_t* out_idx, int* out_is_dir,
+                             uint64_t* out_off, uint64_t* out_size);
+ssize_t bakugan_ios_romfs_pread(uint64_t file_off, uint64_t file_size, uint64_t pos,
+                                void* buf, size_t nbytes);
+int bakugan_ios_romfs_dir_info(uint32_t dir_idx, uint32_t* out_first, uint32_t* out_count);
+int bakugan_ios_romfs_entry_info(uint32_t idx, char* name_out, size_t cap,
+                                 int* out_is_dir, uint64_t* out_size);
+}
+typedef struct { int active; uint64_t off, size, pos; } RomfsFileSlot;
+typedef struct { int active; uint32_t first, count, cursor; } RomfsDirSlot;
+static RomfsFileSlot g_romfs_files[FS_MAX];
+static RomfsDirSlot  g_romfs_dirs[FS_MAX];
+
+static int romfs_lookup_guest(const char* guest, uint32_t* out_idx, int* out_is_dir,
+                              uint64_t* out_off, uint64_t* out_size)
+{
+    if (!bakugan_ios_romfs_is_mounted() || !guest)
+        return -1;
+    const char* rel = NULL;
+    if (strncmp(guest, "/dev_bdvd/", 10) == 0) rel = guest + 10;
+    else if (strcmp(guest, "/dev_bdvd") == 0) rel = "";
+    else if (strncmp(guest, "/app_home/", 10) == 0) rel = guest + 10;
+    else if (strcmp(guest, "/app_home") == 0) rel = "";
+    else return -1;
+
+    while (*rel == '/' || *rel == '\\\\') rel++;
+    if (bakugan_ios_romfs_lookup(rel, out_idx, out_is_dir, out_off, out_size) == 0)
+        return 0;
+    if (*rel && strncmp(rel, "PS3_GAME/", 9) != 0 && strcmp(rel, "PS3_GAME") != 0) {
+        char buf[1100];
+        snprintf(buf, sizeof buf, "PS3_GAME/%s", rel);
+        if (bakugan_ios_romfs_lookup(buf, out_idx, out_is_dir, out_off, out_size) == 0)
+            return 0;
+    } else if (strncmp(rel, "PS3_GAME/", 9) == 0) {
+        if (bakugan_ios_romfs_lookup(rel + 9, out_idx, out_is_dir, out_off, out_size) == 0)
+            return 0;
+    }
+    return -1;
+}
+
+static int fd_alloc_romfs_file(uint64_t off, uint64_t sz)
+{
+    for (int i = 3; i < FS_MAX; i++) {
+        if (!g_files[i] && !g_dirs[i] && !g_romfs_files[i].active && !g_romfs_dirs[i].active) {
+            g_romfs_files[i] = {1, off, sz, 0};
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int fd_alloc_romfs_dir(uint32_t first, uint32_t count)
+{
+    for (int i = 3; i < FS_MAX; i++) {
+        if (!g_files[i] && !g_dirs[i] && !g_romfs_files[i].active && !g_romfs_dirs[i].active) {
+            g_romfs_dirs[i] = {1, first, count, 0};
+            return i;
+        }
+    }
+    return -1;
+}
+#endif
+
+static int fd_alloc_file(FILE* f)
+{
+    for (int i = 3; i < FS_MAX; i++)
+        if (!g_files[i] && !g_dirs[i]
+#if defined(__APPLE__)
+            && !g_romfs_files[i].active && !g_romfs_dirs[i].active
+#endif
+        ) { g_files[i] = f; return i; }
+    return -1;
+}
+static int fd_alloc_dir(DIR* d)
+{
+    for (int i = 3; i < FS_MAX; i++)
+        if (!g_files[i] && !g_dirs[i]
+#if defined(__APPLE__)
+            && !g_romfs_files[i].active && !g_romfs_dirs[i].active
+#endif
+        ) { g_dirs[i] = d; return i; }
+    return -1;
+}""",
+)
+replace(
+    ppu_fs,
+    """    int hfd = open(hpath, oflags | O_BINARY, 0666);
+    if (hfd < 0) {
+        fprintf(stderr, "[fs] open FAIL '%s' -> '%s' (flags=0x%X)\\n", gpath, hpath, flags);
+        ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return;
+    }""",
+    """    int hfd = open(hpath, oflags | O_BINARY, 0666);
+    if (hfd < 0) {
+#if defined(__APPLE__)
+        if (acc == CELL_FS_O_RDONLY && !(flags & CELL_FS_O_CREAT)) {
+            int rdir = 0; uint64_t roff = 0, rsz = 0;
+            if (romfs_lookup_guest(gpath, NULL, &rdir, &roff, &rsz) == 0) {
+                if (rdir) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EISDIR; return; }
+                int rfd = fd_alloc_romfs_file(roff, rsz);
+                if (rfd < 0) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
+                if (fd_ptr) vm_write32(fd_ptr, (uint32_t)rfd);
+                g_fd_usm[rfd] = (strstr(gpath, ".usm") != nullptr) ? 1 : 0;
+                strncpy(g_fd_path[rfd], gpath, sizeof g_fd_path[rfd] - 1);
+                g_fd_path[rfd][sizeof g_fd_path[rfd] - 1] = 0;
+                ctx->gpr[3] = CELL_OK;
+                return;
+            }
+        }
+#endif
+        fprintf(stderr, "[fs] open FAIL '%s' -> '%s' (flags=0x%X)\\n", gpath, hpath, flags);
+        ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return;
+    }""",
+)
+replace(
+    ppu_fs,
+    """    if (fd >= 0 && fd < FS_MAX && g_files[fd]) {
+        if (g_fd_usm[fd] && getenv("PS3_FSLOG_READS")) fprintf(stderr, "[USMRD] CLOSE usm fd=%d\\n", fd);
+        fclose(g_files[fd]); g_files[fd] = nullptr; g_fd_usm[fd] = 0;
+    }""",
+    """    if (fd >= 0 && fd < FS_MAX && g_files[fd]) {
+        if (g_fd_usm[fd] && getenv("PS3_FSLOG_READS")) fprintf(stderr, "[USMRD] CLOSE usm fd=%d\\n", fd);
+        fclose(g_files[fd]); g_files[fd] = nullptr; g_fd_usm[fd] = 0;
+    }
+#if defined(__APPLE__)
+    else if (fd >= 0 && fd < FS_MAX && g_romfs_files[fd].active) {
+        g_romfs_files[fd] = {};
+        g_fd_usm[fd] = 0;
+    }
+#endif""",
+)
+replace(
+    ppu_fs,
+    """    if (fd < 0 || fd >= FS_MAX || !g_files[fd]) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
+    uint64_t raw_nbytes = ctx->gpr[5];""",
+    """#if defined(__APPLE__)
+    if (fd >= 0 && fd < FS_MAX && g_romfs_files[fd].active) {
+        RomfsFileSlot& rf = g_romfs_files[fd];
+        if (ppu_vm_size && (uint64_t)buf + nbytes > ppu_vm_size) nbytes = ppu_vm_size - buf;
+        fs_prefault(buf, nbytes);
+        const ssize_t got = bakugan_ios_romfs_pread(rf.off, rf.size, rf.pos, vm_base + buf, (size_t)nbytes);
+        if (got < 0) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
+        rf.pos += (uint64_t)got;
+        if (got > 0) ps3_guest_stamp(buf, (uint32_t)got);
+        if (nread_ptr) vm_write64(nread_ptr, (uint64_t)got);
+        ctx->gpr[3] = CELL_OK;
+        return;
+    }
+#endif
+    if (fd < 0 || fd >= FS_MAX || !g_files[fd]) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
+    uint64_t raw_nbytes = ctx->gpr[5];""",
+)
+replace(
+    ppu_fs,
+    """    if (fd < 0 || fd >= FS_MAX || !g_files[fd]) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
+    if (getenv("FS_CALLER")) { char w[64]="?"; ppu_guest_caller(w,sizeof w);
+        fprintf(stderr, "[fs] lseek fd=%d off=%lld whence=%u  (by %s)\\n", fd, (long long)off, wh, w); }""",
+    """#if defined(__APPLE__)
+    if (fd >= 0 && fd < FS_MAX && g_romfs_files[fd].active) {
+        RomfsFileSlot& rf = g_romfs_files[fd];
+        int64_t base = (wh == CELL_FS_SEEK_END) ? (int64_t)rf.size
+                     : (wh == CELL_FS_SEEK_CUR) ? (int64_t)rf.pos : 0;
+        int64_t next = base + off;
+        if (next < 0) next = 0;
+        rf.pos = (uint64_t)next;
+        if (pos_ptr) vm_write64(pos_ptr, rf.pos);
+        ctx->gpr[3] = CELL_OK;
+        return;
+    }
+#endif
+    if (fd < 0 || fd >= FS_MAX || !g_files[fd]) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
+    if (getenv("FS_CALLER")) { char w[64]="?"; ppu_guest_caller(w,sizeof w);
+        fprintf(stderr, "[fs] lseek fd=%d off=%lld whence=%u  (by %s)\\n", fd, (long long)off, wh, w); }""",
+)
+replace(
+    ppu_fs,
+    """    if (FS_STAT64(hpath, &st) != 0) {
+        if (getenv("PS3_FSLOG")) fprintf(stderr, "[fs] stat '%s' -> ENOENT\\n", gpath);
+        ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return;
+    }""",
+    """    if (FS_STAT64(hpath, &st) != 0) {
+#if defined(__APPLE__)
+        int rdir = 0; uint64_t rsz = 0;
+        if (romfs_lookup_guest(gpath, NULL, &rdir, NULL, &rsz) == 0) {
+            const uint32_t rmode = rdir ? (CELL_FS_S_IFDIR | 0555) : (CELL_FS_S_IFREG | 0444);
+            if (sb) write_stat(sb, rmode, rsz);
+            ctx->gpr[3] = CELL_OK;
+            return;
+        }
+#endif
+        if (getenv("PS3_FSLOG")) fprintf(stderr, "[fs] stat '%s' -> ENOENT\\n", gpath);
+        ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return;
+    }""",
+)
+replace(
+    ppu_fs,
+    """    if (fd < 0 || fd >= FS_MAX || !g_files[fd]) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
+    if (getenv("FS_CALLER")) { char w[64]="?"; ppu_guest_caller(w,sizeof w);
+        fprintf(stderr, "[fs] fstat fd=%d  (by %s)\\n", fd, w); }""",
+    """#if defined(__APPLE__)
+    if (fd >= 0 && fd < FS_MAX && g_romfs_files[fd].active) {
+        if (sb) write_stat(sb, CELL_FS_S_IFREG | 0444, g_romfs_files[fd].size);
+        ctx->gpr[3] = CELL_OK;
+        return;
+    }
+#endif
+    if (fd < 0 || fd >= FS_MAX || !g_files[fd]) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
+    if (getenv("FS_CALLER")) { char w[64]="?"; ppu_guest_caller(w,sizeof w);
+        fprintf(stderr, "[fs] fstat fd=%d  (by %s)\\n", fd, w); }""",
+)
+replace(
+    ppu_fs,
+    """    DIR* d = opendir(hpath);
+    if (getenv("PS3_FSLOG")) fprintf(stderr, "[fs] opendir '%s' -> %s\\n", gpath, d ? "OK" : "ENOENT");
+    if (!d) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return; }""",
+    """    DIR* d = opendir(hpath);
+#if defined(__APPLE__)
+    if (!d) {
+        uint32_t didx = 0; int rdir = 0;
+        if (romfs_lookup_guest(gpath, &didx, &rdir, NULL, NULL) == 0 && rdir) {
+            uint32_t first = 0, cnt = 0;
+            if (bakugan_ios_romfs_dir_info(didx, &first, &cnt) == 0) {
+                int rfd = fd_alloc_romfs_dir(first, cnt);
+                if (rfd < 0) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
+                if (fd_ptr) vm_write32(fd_ptr, (uint32_t)rfd);
+                ctx->gpr[3] = CELL_OK;
+                return;
+            }
+        }
+    }
+#endif
+    if (getenv("PS3_FSLOG")) fprintf(stderr, "[fs] opendir '%s' -> %s\\n", gpath, d ? "OK" : "ENOENT");
+    if (!d) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return; }""",
+)
+replace(
+    ppu_fs,
+    """    if (fd < 0 || fd >= FS_MAX || !g_dirs[fd]) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
+    struct dirent* e = readdir(g_dirs[fd]);""",
+    """#if defined(__APPLE__)
+    if (fd >= 0 && fd < FS_MAX && g_romfs_dirs[fd].active) {
+        RomfsDirSlot& rd = g_romfs_dirs[fd];
+        if (rd.cursor >= rd.count) {
+            if (nread_ptr) vm_write64(nread_ptr, 0);
+            ctx->gpr[3] = CELL_OK;
+            return;
+        }
+        char nm[256]; int is_dir = 0;
+        if (bakugan_ios_romfs_entry_info(rd.first + rd.cursor, nm, sizeof nm, &is_dir, NULL) != 0) {
+            ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO;
+            return;
+        }
+        rd.cursor++;
+        size_t nl = strlen(nm);
+        vm_base[dirent + 0] = is_dir ? CELL_FS_TYPE_DIR : CELL_FS_TYPE_REG;
+        vm_base[dirent + 1] = (uint8_t)nl;
+        for (size_t i = 0; i < nl; i++) vm_base[dirent + 2 + i] = (uint8_t)nm[i];
+        vm_base[dirent + 2 + nl] = 0;
+        if (nread_ptr) vm_write64(nread_ptr, 0x102);
+        ctx->gpr[3] = CELL_OK;
+        return;
+    }
+#endif
+    if (fd < 0 || fd >= FS_MAX || !g_dirs[fd]) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
+    struct dirent* e = readdir(g_dirs[fd]);""",
+)
+replace(
+    ppu_fs,
+    """    if (fd < 3 || fd >= FS_MAX || !g_dirs[fd]) {
+        ctx->gpr[3] = 0x8001002Au; // CELL_EBADF
+        return;
+    }""",
+    """#if defined(__APPLE__)
+    if (fd >= 3 && fd < FS_MAX && g_romfs_dirs[fd].active) {
+        RomfsDirSlot& rd = g_romfs_dirs[fd];
+        uint32_t count = 0;
+        for (; count < bytes / 312u && rd.cursor < rd.count; ++count, ++rd.cursor) {
+            char nm[256]; int is_dir = 0; uint64_t sz = 0;
+            if (bakugan_ios_romfs_entry_info(rd.first + rd.cursor, nm, sizeof nm, &is_dir, &sz) != 0)
+                break;
+            uint32_t out = entries + count * 312u;
+            memset(vm_base + out, 0, 312u);
+            write_stat(out, is_dir ? (CELL_FS_S_IFDIR | 0555u) : (CELL_FS_S_IFREG | 0444u), sz);
+            size_t len = strlen(nm);
+            vm_base[out + 52] = is_dir ? CELL_FS_TYPE_DIR : CELL_FS_TYPE_REG;
+            vm_base[out + 53] = (uint8_t)len;
+            memcpy(vm_base + out + 54, nm, len);
+        }
+        vm_write32(count_ptr, count);
+        ctx->gpr[3] = CELL_OK;
+        return;
+    }
+#endif
+    if (fd < 3 || fd >= FS_MAX || !g_dirs[fd]) {
+        ctx->gpr[3] = 0x8001002Au; // CELL_EBADF
+        return;
+    }""",
+)
+replace(
+    ppu_fs,
+    "    if (fd >= 0 && fd < FS_MAX && g_dirs[fd]) { closedir(g_dirs[fd]); g_dirs[fd] = nullptr; }",
+    """    if (fd >= 0 && fd < FS_MAX && g_dirs[fd]) { closedir(g_dirs[fd]); g_dirs[fd] = nullptr; }
+#if defined(__APPLE__)
+    else if (fd >= 0 && fd < FS_MAX && g_romfs_dirs[fd].active) { g_romfs_dirs[fd] = {}; }
+#endif""",
+)
+replace(
+    ppu_fs,
+    """    int32_t err = CELL_FS_ENOENT;
+    if (fd >= 0 && fd < FS_MAX && g_files[fd]) {""",
+    """    int32_t err = CELL_FS_ENOENT;
+#if defined(__APPLE__)
+    if (fd >= 0 && fd < FS_MAX && g_romfs_files[fd].active) {
+        const RomfsFileSlot rf = g_romfs_files[fd];
+        if (ppu_vm_size && (uint64_t)buf + size > ppu_vm_size) size = ppu_vm_size - buf;
+        fs_prefault(buf, size);
+        const ssize_t got = bakugan_ios_romfs_pread(rf.off, rf.size, offset, vm_base + buf, (size_t)size);
+        if (got >= 0) {
+            n = (size_t)got;
+            if (n) ps3_guest_stamp(buf, (uint32_t)n);
+            err = CELL_OK;
+        }
+    } else
+#endif
+    if (fd >= 0 && fd < FS_MAX && g_files[fd]) {""",
 )
