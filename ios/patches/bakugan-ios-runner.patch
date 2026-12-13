@@ -360,11 +360,11 @@ index 833f69c..44db360 100644
 +            if (wait_ms >= 1.2) {
 +                if (wait_ms > 8.0) wait_ms = 8.0;
 +                cellGcm_fifo_kick_wait((unsigned)wait_ms);
-+            } else if (wait_ms > 0.15) {
++            } else if (wait_ms > 0.0) {
 +                static mach_timebase_info_data_t tb{};
 +                if (!tb.denom) mach_timebase_info(&tb);
 +                // Keep the short final wait on the same clock as sys_timer_usleep.
-+                const auto ticks = (uint64_t)(wait_ms * 800000.0 * tb.denom / tb.numer);
++                const auto ticks = (uint64_t)(wait_ms * 1000000.0 * tb.denom / tb.numer);
 +                mach_wait_until(mach_absolute_time() + ticks);
 +            }
 +        }

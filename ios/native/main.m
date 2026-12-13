@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/resource.h>
 
 #include "metal_probe.h"
 #ifdef BAKUGAN_HAS_GUEST
@@ -1571,6 +1572,62 @@ static void ios_memory_mb(double* phys_mb, double* avail_mb)
     *avail_mb = (double)os_proc_available_memory() / (1024.0 * 1024.0);
 }
 
+// Advanced logs only. One fully occupied core counts as 100% process CPU.
+static void ios_log_power(double now)
+{
+    static double prev_cpu, prev_time;
+    struct rusage usage;
+    if (getrusage(RUSAGE_SELF, &usage) != 0) return;
+    const double cpu = usage.ru_utime.tv_sec + usage.ru_stime.tv_sec +
+        (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) * 1e-6;
+    const double elapsed = now - prev_time;
+    const double load = elapsed > 0 ? 100.0 * (cpu - prev_cpu) / elapsed : 0;
+    prev_time = now;
+    prev_cpu = cpu;
+    if (elapsed <= 0 || elapsed > 8) return;
+
+    // IDs match the runtime's PORTTID and hosttid entries. Mach reports a
+    // recent per-thread estimate separately from the interval average above.
+    thread_act_array_t threads = NULL;
+    mach_msg_type_number_t count = 0;
+    struct { uint64_t tid; int load; } top[4] = {0};
+    if (task_threads(mach_task_self(), &threads, &count) == KERN_SUCCESS) {
+        for (mach_msg_type_number_t i = 0; i < count; ++i) {
+            thread_basic_info_data_t basic;
+            thread_identifier_info_data_t ident;
+            mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
+            if (thread_info(threads[i], THREAD_BASIC_INFO, (thread_info_t)&basic, &n) == KERN_SUCCESS &&
+                !(basic.flags & TH_FLAGS_IDLE) && basic.cpu_usage > top[3].load) {
+                n = THREAD_IDENTIFIER_INFO_COUNT;
+                if (thread_info(threads[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&ident, &n) == KERN_SUCCESS) {
+                    int j = 3;
+                    while (j && top[j - 1].load < basic.cpu_usage) {
+                        top[j] = top[j - 1];
+                        --j;
+                    }
+                    top[j].tid = ident.thread_id;
+                    top[j].load = basic.cpu_usage;
+                }
+            }
+            mach_port_deallocate(mach_task_self(), threads[i]);
+        }
+        vm_deallocate(mach_task_self(), (vm_address_t)threads, count * sizeof(*threads));
+    }
+    const char* thermal = "unknown";
+    switch (NSProcessInfo.processInfo.thermalState) {
+        case NSProcessInfoThermalStateNominal: thermal = "nominal"; break;
+        case NSProcessInfoThermalStateFair: thermal = "fair"; break;
+        case NSProcessInfoThermalStateSerious: thermal = "serious"; break;
+        case NSProcessInfoThermalStateCritical: thermal = "critical"; break;
+        default: break;
+    }
+    fprintf(stderr, "[POWER] cpu_pct=%.1f thermal=%s hot_tid_pct=%llu/%.0f,%llu/%.0f,%llu/%.0f,%llu/%.0f\n",
+            load, thermal, top[0].tid, top[0].load * 100.0 / TH_USAGE_SCALE,
+            top[1].tid, top[1].load * 100.0 / TH_USAGE_SCALE,
+            top[2].tid, top[2].load * 100.0 / TH_USAGE_SCALE,
+            top[3].tid, top[3].load * 100.0 / TH_USAGE_SCALE);
+}
+
 - (void)startFPSTimerIfNeeded
 {
     [self.fpsTimer invalidate];
@@ -1604,6 +1661,7 @@ static void ios_memory_mb(double* phys_mb, double* avail_mb)
             unsigned hdf = 0, xf = 0, nf = 0, hdh = 0, ph = 0;
             bakugan_ios_tex_override_stats(&hdf, &xf, &nf, &hdh, &ph);
             ios_memory_mb(&ram, &avail);
+            ios_log_power(now);
             fprintf(stderr,
                     "[PERF] gpu='%s' fps=%.1f avg=%.2fms p95=%.2fms max=%.2fms ram=%.1fMB avail=%.1fMB hd_hits=%u prompt_hits=%u\n",
                     bakugan_ios_gpu_name(), pfps, avg, p95, mx, ram, avail, hdh, ph);

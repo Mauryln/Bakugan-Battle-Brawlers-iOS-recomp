@@ -1728,6 +1728,7 @@ replace(
 #if TARGET_OS_IPHONE
             static unsigned visible_frames;
             const unsigned frame = ++visible_frames;
+            const unsigned stage_bytes = s_eng_stage_used;
             __atomic_fetch_add(&s_ios_present_frames, 1u, __ATOMIC_RELAXED);
             id<MTLBuffer> sample = nil;
             const MTLPixelFormat format = [present_dst pixelFormat];
@@ -1766,6 +1767,16 @@ replace(
                         }
                     }
                     s_ios_last_present_t = now_t;
+                    static double gpu_ms, stage_mb;
+                    static unsigned samples;
+                    gpu_ms += 1000.0 * (_unused.GPUEndTime - _unused.GPUStartTime);
+                    stage_mb += stage_bytes / 1048576.0;
+                    if (++samples == 150) {
+                        fprintf(stderr, "[POWER] present_gpu_ms=%.2f stage_mib=%.2f\\n",
+                                gpu_ms / samples, stage_mb / samples);
+                        samples = 0;
+                        gpu_ms = stage_mb = 0;
+                    }
                     pthread_mutex_unlock(&s_ios_perf_mu);
                     if (sample) {
                         const u32* pixels = [sample contents];
@@ -2194,8 +2205,10 @@ replace(
     "static u8* s_eng_stage;\nstatic u32 s_eng_stage_used, s_eng_stage_cap;",
     """static u8* s_eng_stage;
 static u32 s_eng_stage_used, s_eng_stage_cap;
-static id<MTLBuffer> s_eng_stage_buf[MTL_MAX_INFLIGHT];
-static id<MTLBuffer> s_eng_sync_stage_buf;
+// One writable arena beyond the maximum number of submitted frames.
+#define ENG_STAGE_SLOTS (MTL_MAX_INFLIGHT + 1)
+static id<MTLBuffer> s_eng_stage_buf[ENG_STAGE_SLOTS];
+static id<MTLCommandBuffer> s_eng_stage_owner[ENG_STAGE_SLOTS];
 static u32 s_eng_stage_ring_idx;
 static u32 s_eng_last_vs_cb_off, s_eng_last_vs_cb_bytes, s_eng_last_vs_cb_serial;
 static u32 s_eng_last_ps_cb_off, s_eng_last_ps_cb_bytes;
@@ -2689,25 +2702,52 @@ replace(
             i++;
         }""",
 )
+# Build directly in shared Metal memory. Only growth copies existing records.
+replace(
+    backend,
+    """        u32 cap = s_eng_stage_cap ? s_eng_stage_cap : (4u << 20);
+        while (start + bytes > cap) cap *= 2u;
+        u8* n = (u8*)realloc(s_eng_stage, cap);
+        if (!n) return 0;
+        s_eng_stage = n;
+        s_eng_stage_cap = cap;""",
+    """        const u32 slot = s_eng_stage_ring_idx;
+        id<MTLCommandBuffer> owner = s_eng_stage_owner[slot];
+        if (owner) {
+            if (owner.status < MTLCommandBufferStatusCompleted)
+                [owner waitUntilCompleted];
+            s_eng_stage_owner[slot] = nil;
+        }
+        id<MTLBuffer> arena = s_eng_stage_buf[slot];
+        if (!arena || arena.length < start + bytes) {
+            const u32 granule = 4u << 20;
+            const u32 cap = (start + bytes + granule - 1u) & ~(granule - 1u);
+            arena = [s_dev newBufferWithLength:cap options:MTLResourceStorageModeShared];
+            if (!arena) return 0;
+            if (s_eng_stage_used)
+                memcpy(arena.contents, s_eng_stage, s_eng_stage_used);
+            s_eng_stage_buf[slot] = arena;
+        }
+        s_eng_stage = (u8*)arena.contents;
+        s_eng_stage_cap = (u32)arena.length;""",
+)
+replace(
+    backend,
+    "    free(s_eng_stage); s_eng_stage = NULL;",
+    """    s_eng_stage = NULL;
+    s_eng_stage_ring_idx = 0;
+    for (unsigned i = 0; i < ENG_STAGE_SLOTS; ++i) {
+        s_eng_stage_owner[i] = nil;
+        s_eng_stage_buf[i] = nil;
+    }""",
+)
 replace(
     backend,
     """        id<MTLBuffer> stage = nil;
         if (s_eng_stage_used)
             stage = [s_dev newBufferWithBytes:s_eng_stage length:s_eng_stage_used
                                       options:MTLResourceStorageModeShared];""",
-    """        id<MTLBuffer> stage = nil;
-        if (s_eng_stage_used) {
-            const u32 slot_idx = windowed_present ? (s_eng_stage_ring_idx++ % MTL_MAX_INFLIGHT) : 0u;
-            stage = windowed_present ? s_eng_stage_buf[slot_idx] : s_eng_sync_stage_buf;
-            if (!stage || [stage length] < s_eng_stage_used) {
-                const NSUInteger need = ((s_eng_stage_used + (4u << 20) - 1u) & ~((4u << 20) - 1u));
-                stage = [s_dev newBufferWithLength:need options:MTLResourceStorageModeShared];
-                if (windowed_present) s_eng_stage_buf[slot_idx] = stage;
-                else s_eng_sync_stage_buf = stage;
-            }
-            if (stage)
-                memcpy([stage contents], s_eng_stage, s_eng_stage_used);
-        }""",
+    """        id<MTLBuffer> stage = s_eng_stage_used ? s_eng_stage_buf[s_eng_stage_ring_idx] : nil;""",
 )
 replace(
     backend,
@@ -2716,17 +2756,17 @@ replace(
         eng_collect_retired_objects();""",
     """        s_eng_rec_count  = 0;
         s_eng_stage_used = 0;
+        if (stage && windowed_present) {
+            // Synchronous flushes already waited and may reuse the same arena.
+            s_eng_stage_owner[s_eng_stage_ring_idx] = cb;
+            s_eng_stage_ring_idx = (s_eng_stage_ring_idx + 1u) % ENG_STAGE_SLOTS;
+            s_eng_stage = NULL;
+            s_eng_stage_cap = 0;
+        }
         s_eng_last_vs_cb_bytes = 0;
         s_eng_last_vs_cb_serial = 0;
         s_eng_last_ps_cb_bytes = 0;
         eng_collect_retired_objects();""",
-)
-replace(
-    backend,
-    """        free(s_verts); s_verts = NULL;""",
-    """        for (int i = 0; i < MTL_MAX_INFLIGHT; i++) s_eng_stage_buf[i] = nil;
-        s_eng_sync_stage_buf = nil;
-        free(s_verts); s_verts = NULL;""",
 )
 loader = root / "runtime/ppu/ppu_loader.cpp"
 replace(
@@ -3948,4 +3988,42 @@ replace(
 }
 
 """ + build_signature,
+)
+
+
+# Only these two PAL MultiStream loops retry RCHCNT until a command arrives.
+# Other RCHCNT callers use a zero result to do work and must never park.
+channels = root / "runtime/spu/spu_channels.c"
+replace(
+    channels,
+    "        return (uint32_t)ctx->rcv_evt_n + ctx->ch_in_mbox.count;           /* readable */",
+    """        if (ctx->spu_group_id && ctx->image_id == 1 &&
+            (ctx->pc == 0x1764 || ctx->pc == 0x112E0) && !spu_ch_ready(ctx, channel)) {
+            AcquireSRWLockExclusive(&ctx->ch_wait_lock);
+            if (!spu_ch_ready(ctx, channel))
+                SleepConditionVariableSRW(&ctx->ch_wait_cv, &ctx->ch_wait_lock, 2, 0);
+            ReleaseSRWLockExclusive(&ctx->ch_wait_lock);
+        }
+        return (uint32_t)ctx->rcv_evt_n + ctx->ch_in_mbox.count;           /* readable */""",
+)
+replace(
+    root / "runtime/syscalls/lv2_register.c",
+    """        spu_ch_wake(c);
+        ctx->gpr[3] = 0;""",
+    """        // Serialize notification with the inbox predicate check. Never
+        // hold this lock while waiting for space in the hardware FIFO.
+        const int audio_worker = c->image_id == 1;
+        if (audio_worker) AcquireSRWLockExclusive(&c->ch_wait_lock);
+        spu_ch_wake(c);
+        if (audio_worker) ReleaseSRWLockExclusive(&c->ch_wait_lock);
+        ctx->gpr[3] = 0;""",
+)
+
+# A dry reference queue alone does not mean the FIFO has work.
+replace(
+    gcm,
+    """    if (dry) {
+        HANDLE event = (HANDLE)cellGcm_fifo_kick_event();""",
+    """    if (dry && cellGcm_fifo_has_commands()) {
+        HANDLE event = (HANDLE)cellGcm_fifo_kick_event();""",
 )
