@@ -190,11 +190,14 @@ index 833f69c..44db360 100644
  void     cellGcm_fifo_kick_wait(unsigned ms);
  int      cellGcm_fifo_has_commands(void);
  #endif
-@@ -142,12 +142,13 @@ unsigned cellGcm_flip_request_count(void);
+@@ -142,12 +142,16 @@ unsigned cellGcm_flip_request_count(void);
   * toolkit's boot harness make. All three expose the same three entry points,
   * so the frame clock below is backend-agnostic. */
  #include "fps_cap.h"
 +#include "cutscene_pacing.h"
++#if defined(__APPLE__)
++#include <mach/mach_time.h>
++#endif
  #include "d00_overlay.h"
 +#include "scene_state.h"
  #include "store_patch.h"
@@ -290,7 +293,7 @@ index 833f69c..44db360 100644
 +    }
 +#endif
      const auto service_flip = [&](bool after_drain) {
-@@ -633,5 +659,15 @@ static DWORD WINAPI frame_clock(LPVOID)
+@@ -633,5 +659,36 @@ static DWORD WINAPI frame_clock(LPVOID)
          if (!flip_pending) return !flip_notified;
  
          // Commit the flip actually handed to the backend. A guest flip arriving
@@ -303,6 +306,27 @@ index 833f69c..44db360 100644
 +            if (ios_next_present_ms == 0.0 || pnow - ios_next_present_ms > ios_cap_ms)
 +                ios_next_present_ms = pnow;
 +            ios_next_present_ms += ios_cap_ms;
++            static double window_start, last_present, worst;
++            static unsigned intervals;
++            if (bakugan::realtime_cutscene_active()) {
++                if (last_present > 0) {
++                    ++intervals;
++                    if (pnow - last_present > worst) worst = pnow - last_present;
++                } else {
++                    window_start = pnow;
++                }
++                last_present = pnow;
++                if (pnow - window_start >= 2000.0) {
++                    fprintf(stderr, "[AV] scene_fps=%.2f max_ms=%.2f\n",
++                            intervals * 1000.0 / (pnow - window_start), worst);
++                    window_start = pnow;
++                    intervals = 0;
++                    worst = 0;
++                }
++            } else {
++                last_present = worst = 0;
++                intervals = 0;
++            }
 +        }
 +#endif
          present_timed(pending_flip);
@@ -320,7 +344,7 @@ index 833f69c..44db360 100644
  #ifdef _WIN32
          /* When the 3-parity ring is full or the next parity's GPU fence is
           * still pending, keep pumping window messages and guest ticks. */
-@@ -683,7 +735,23 @@ static DWORD WINAPI frame_clock(LPVOID)
+@@ -683,7 +735,27 @@ static DWORD WINAPI frame_clock(LPVOID)
                  s_wait_n++;
              }
          }
@@ -331,13 +355,17 @@ index 833f69c..44db360 100644
 +            double wait_ms = next_tick - tnow;
 +            if (waiting_present) {
 +                const double pwait = (ios_next_present_ms - 3.0) - tnow;
-+                if (pwait > 0.0 && pwait < wait_ms) wait_ms = pwait;
++                if (pwait < wait_ms) wait_ms = pwait;
 +            }
 +            if (wait_ms >= 1.2) {
 +                if (wait_ms > 8.0) wait_ms = 8.0;
 +                cellGcm_fifo_kick_wait((unsigned)wait_ms);
 +            } else if (wait_ms > 0.15) {
-+                usleep((useconds_t)(wait_ms * 800.0));
++                static mach_timebase_info_data_t tb{};
++                if (!tb.denom) mach_timebase_info(&tb);
++                // Keep the short final wait on the same clock as sys_timer_usleep.
++                const auto ticks = (uint64_t)(wait_ms * 800000.0 * tb.denom / tb.numer);
++                mach_wait_until(mach_absolute_time() + ticks);
 +            }
 +        }
  #else

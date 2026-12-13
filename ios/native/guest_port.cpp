@@ -1,4 +1,5 @@
 #include "guest_port.h"
+#include "cutscene_pacing.h"
 
 #include <atomic>
 #include <cstdio>
@@ -16,6 +17,11 @@ extern "C" int bakugan_ios_gc_set_rumble(uint32_t port_no, uint16_t lo, uint16_t
 extern "C" void bakugan_ios_gc_stop_all_rumble(void);
 typedef int (*ps3_host_pad_actuator)(uint32_t port_no, uint16_t lo, uint16_t hi, void* userdata);
 extern "C" void ps3_pad_set_host_actuator(ps3_host_pad_actuator actuator, void* userdata);
+
+extern "C" int bakugan_ios_realtime_cutscene(void)
+{
+    return bakugan::realtime_cutscene_active();
+}
 
 namespace {
 std::atomic<bool> foreground{true};

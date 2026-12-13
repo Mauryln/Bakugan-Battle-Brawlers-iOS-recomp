@@ -3574,7 +3574,34 @@ replace(
         mach_timebase_info(&tb);
         const uint64_t ticks =
             (uint64_t)(((__uint128_t)usec * 1000ULL * tb.denom) / tb.numer);
-        mach_wait_until(mach_absolute_time() + ticks);
+        const uint64_t start = mach_absolute_time();
+        const uint64_t deadline = start + ticks;
+        if (usec >= 1000 && usec <= 40000) {
+            // Guest pacing re-anchors on every wake. Absorb timer coalescing
+            // inside the requested interval, reserving at most 200 us for spinning.
+            const uint64_t tail = 100000ULL * tb.denom / tb.numer;
+            uint64_t now = start;
+            while (now < deadline && deadline - now > tail * 2) {
+                const uint64_t early = (deadline - now) / 6;
+                mach_wait_until(deadline - (early > tail ? early : tail));
+                now = mach_absolute_time();
+            }
+            while (mach_absolute_time() < deadline)
+                __asm__ volatile("yield");
+            if (usec >= 10000) {
+                static _Thread_local unsigned count;
+                static _Thread_local double late_us;
+                late_us += (mach_absolute_time() - deadline) * (double)tb.numer / tb.denom / 1000;
+                if (++count == 120) {
+                    fprintf(stderr, "[AV] sleep_us=%llu mean_late_us=%.1f lr=%08llx\\n",
+                            (unsigned long long)usec, late_us / count, (unsigned long long)ctx->lr);
+                    late_us = 0;
+                    count = 0;
+                }
+            }
+        } else {
+            mach_wait_until(deadline);
+        }
 #else
         struct timespec ts;
         ts.tv_sec  = (time_t)(usec / 1000000);
@@ -3615,6 +3642,35 @@ replace(
 replace(
     audio,
     """#else
+void cellAudioHostStallBegin(void) {}""",
+    """#elif defined(__APPLE__)
+#include <stdatomic.h>
+
+// Only the serial Metal pipeline builder publishes this interval.
+static _Atomic(u64) s_host_stall_start;
+
+void cellAudioHostStallBegin(void)
+{
+    atomic_store(&s_host_stall_start, mach_absolute_time());
+}
+
+void cellAudioHostStallEnd(void)
+{
+    atomic_store(&s_host_stall_start, 0);
+}
+
+static int audio_host_stall_holding(u64 now, u64 frequency)
+{
+    const u64 start = atomic_load(&s_host_stall_start);
+    return start && now >= start && now - start >= frequency / 30 &&
+           now - start < frequency * 10;
+}
+#else
+void cellAudioHostStallBegin(void) {}""",
+)
+replace(
+    audio,
+    """#else
 static void* audio_mix_thread_func(void* arg)
 {
     (void)arg;
@@ -3648,14 +3704,42 @@ static void* audio_mix_thread_func(void* arg)
     mach_timebase_info(&tb);
     const u64 step_ticks =
         (u64)(((__uint128_t)16000000ULL * tb.denom) / (3ULL * tb.numer));
+    const u64 frequency = 1000000000ULL * tb.denom / tb.numer;
     u64 next_ticks = mach_absolute_time();
+    u64 report = next_ticks;
+    u32 low = UINT32_MAX, high = 0, held = 0, throttled = 0;
 
     while (s_mix_thread_running) {
-        audio_mix_one_block();
+        const u64 tick = mach_absolute_time();
+        const int holding = audio_host_stall_holding(tick, frequency);
+        if (holding) {
+            // Keep SDL fed without advancing guest ports or waking the producer.
+            memset(s_mix_buffer, 0, sizeof(s_mix_buffer));
+            for (u32 i = 0; i < 64; ++i) {
+                const float gain = (63u - i) / 64.0f;
+                s_mix_buffer[2*i] = s_prev_mix_lr[0] * gain;
+                s_mix_buffer[2*i+1] = s_prev_mix_lr[1] * gain;
+            }
+            s_prev_mix_lr[0] = s_prev_mix_lr[1] = 0;
+            s_prev_mix_muted = 1;
+            ++held;
+        } else {
+            audio_mix_one_block();
+        }
         audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
-        audio_notify_event_queues();
+        if (!holding) audio_notify_event_queues();
 
         const u32 queued = audio_backend_queued_samples();
+        if (queued < low) low = queued;
+        if (queued > high) high = queued;
+        if (queued > CELL_AUDIO_BLOCK_SAMPLES * 10u) ++throttled;
+        if (tick - report >= frequency * 2) {
+            fprintf(stderr, "[AV] queue_ms=%.1f..%.1f held_ms=%.1f throttle_blocks=%u\\n",
+                    low / 48.0, high / 48.0, held * 256.0 / 48.0, throttled);
+            low = UINT32_MAX;
+            high = held = throttled = 0;
+            report = tick;
+        }
         next_ticks += step_ticks;
         if (queued > CELL_AUDIO_BLOCK_SAMPLES * 10u)
             next_ticks += step_ticks;
@@ -3766,4 +3850,102 @@ replace(
         s_eng_last_ps_cb_bytes = bytes;
     }
 }""",
+)
+
+
+# Cache translated source only. Keep Metal's device-specific compilation intact.
+replace(
+    backend,
+    "static id<MTLFunction> eng_function(const char* hlsl, int stage,",
+    r"""#include <mach/mach_time.h>
+extern void cellAudioHostStallBegin(void);
+extern void cellAudioHostStallEnd(void);
+extern int bakugan_ios_realtime_cutscene(void);
+
+static void eng_compile_time(const char* kind, u64 start, int cached)
+{
+    static unsigned reports;
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    double ms = (mach_absolute_time() - start) * (double)tb.numer / tb.denom / 1e6;
+    if (ms >= 15 && reports < 100) {
+        ++reports;
+        fprintf(stderr, "[AV] compile=%s ms=%.2f cached=%d scene=%d\n",
+                kind, ms, cached, bakugan_ios_realtime_cutscene());
+    }
+}
+
+static NSURL* eng_cache_url(const char* stage, u64 hash)
+{
+    // Bump msl-v1 when translation options or the translator change.
+    static NSURL* dir;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSFileManager* fm = NSFileManager.defaultManager;
+        NSURL* base = [fm URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+        NSURL* path = [base URLByAppendingPathComponent:@"shadercache/msl-v1" isDirectory:YES];
+        if (path && [fm createDirectoryAtURL:path withIntermediateDirectories:YES
+                                  attributes:nil error:NULL]) dir = path;
+    });
+    return [dir URLByAppendingPathComponent:
+            [NSString stringWithFormat:@"%s_%016llx.msl", stage, (unsigned long long)hash]];
+}
+
+static id<MTLFunction> eng_function(const char* hlsl, int stage,""",
+)
+replace(
+    backend,
+    """    dump_shader(name, hlsl);
+    if (rsx_hlsl_to_msl(hlsl, stage, s_msl, sizeof s_msl, s_log, sizeof s_log) != 0) {""",
+    """    const u64 started = mach_absolute_time();
+    dump_shader(name, hlsl);
+    NSURL* url = eng_cache_url(what, hash);
+    NSData* src = url ? [NSData dataWithContentsOfURL:url] : nil;
+    if (src.length && src.length < sizeof s_msl && !memchr(src.bytes, 0, src.length)) {
+        memcpy(s_msl, src.bytes, src.length);
+        s_msl[src.length] = 0;
+        if ([NSString stringWithUTF8String:s_msl])
+            fn = compile_guest_function(s_msl, name);
+    }
+    const int cached = fn != nil;
+    if (!fn && rsx_hlsl_to_msl(hlsl, stage, s_msl, sizeof s_msl, s_log, sizeof s_log) != 0) {""",
+)
+replace(
+    backend,
+    """        fn = compile_guest_function(s_msl, name);
+    }
+    s_eng_func[s_eng_func_count].hash = hash;""",
+    """        if (!fn) {
+            fn = compile_guest_function(s_msl, name);
+            if (fn && url)
+                [[NSData dataWithBytes:s_msl length:strlen(s_msl)] writeToURL:url atomically:YES];
+        }
+    }
+    eng_compile_time(what, started, cached);
+    s_eng_func[s_eng_func_count].hash = hash;""",
+)
+
+# A single interval covers VS + FS + PSO, including all failure returns.
+signature = """static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_hlsl,
+                               const rsx_be_render_state* rs,
+                               const rsx_vertex_layout_plan* layout,
+                               u32 vertex_stride, rsx_be_format rt_fmt,
+                               u32 rt_count)"""
+build_signature = signature.replace("eng_pipeline_create", "eng_pipeline_build")
+replace(
+    backend,
+    signature,
+    build_signature + ";\n\n" + signature + """
+{
+    const int scene = bakugan_ios_realtime_cutscene();
+    if (scene) cellAudioHostStallBegin();
+    const u64 started = mach_absolute_time();
+    const u32 result = eng_pipeline_build(user, vs_hlsl, ps_hlsl, rs, layout,
+                                          vertex_stride, rt_fmt, rt_count);
+    if (scene) cellAudioHostStallEnd();
+    eng_compile_time("pipeline_total", started, -1);
+    return result;
+}
+
+""" + build_signature,
 )
