@@ -4,6 +4,14 @@
 #include "cellPad.h"
 #include "guest_port.h"
 
+static NSString* const kTouchLayoutPrefKey = @"bakugan.touchLayout";
+
+static BOOL touch_ui_is_spanish(void)
+{
+    NSString* lang = NSLocale.preferredLanguages.firstObject.lowercaseString ?: @"en";
+    return [lang hasPrefix:@"es"];
+}
+
 static UIColor* gold_rim(CGFloat alpha)
 {
     return [UIColor colorWithRed:0.85 green:0.60 blue:0.24 alpha:alpha];
@@ -749,8 +757,24 @@ static const uint16_t kDPadMasks[4] = {
 
 @end
 
+enum { kTouchGroupCount = 12 };
+
+static NSArray<NSString*>* touch_group_keys(void)
+{
+    static NSArray<NSString*>* keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = @[
+            @"leftStick", @"dpad", @"rightStick", @"faceCluster",
+            @"l2", @"l1", @"l3", @"r2", @"r1", @"r3", @"select", @"start"
+        ];
+    });
+    return keys;
+}
+
 @implementation BakuganTouchOverlay {
     UIView* _gamepadContainer;
+    UIView* _faceCluster;
     UILabel* _fpsLabel;
     BakuganPadButton* _l2Button;
     BakuganPadButton* _l1Button;
@@ -768,6 +792,77 @@ static const uint16_t kDPadMasks[4] = {
     BakuganPadButton* _sqButton;
     BakuganPadButton* _cirButton;
     BakuganPadButton* _crossButton;
+
+    UIView* _editShield;
+    CAShapeLayer* _selectionLayer;
+    UIView* _editToolbar;
+    UILabel* _editScaleLabel;
+    UITouch* _dragTouch;
+    CGPoint _dragLastPt;
+    CGPoint _pinchBaseScale;
+    NSInteger _selectedGroup;
+    CGFloat _groupDx[kTouchGroupCount];
+    CGFloat _groupDy[kTouchGroupCount];
+    CGFloat _groupScale[kTouchGroupCount];
+}
+
++ (void)resetSavedLayout
+{
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:kTouchLayoutPrefKey];
+}
+
+- (void)reloadSavedLayout
+{
+    for (int i = 0; i < kTouchGroupCount; ++i) {
+        _groupDx[i] = 0.0;
+        _groupDy[i] = 0.0;
+        _groupScale[i] = 1.0;
+    }
+    NSDictionary* saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:kTouchLayoutPrefKey];
+    if ([saved isKindOfClass:NSDictionary.class]) {
+        NSArray<NSString*>* keys = touch_group_keys();
+        for (NSUInteger i = 0; i < kTouchGroupCount; ++i) {
+            NSDictionary* entry = saved[keys[i]];
+            if (![entry isKindOfClass:NSDictionary.class])
+                continue;
+            id dx = entry[@"dx"], dy = entry[@"dy"], sc = entry[@"scale"];
+            if ([dx respondsToSelector:@selector(doubleValue)])
+                _groupDx[i] = MAX(-0.85, MIN(0.85, [dx doubleValue]));
+            if ([dy respondsToSelector:@selector(doubleValue)])
+                _groupDy[i] = MAX(-0.85, MIN(0.85, [dy doubleValue]));
+            if ([sc respondsToSelector:@selector(doubleValue)])
+                _groupScale[i] = MAX(0.65, MIN(1.65, [sc doubleValue]));
+        }
+    }
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+}
+
+- (void)persistLayout
+{
+    NSArray<NSString*>* keys = touch_group_keys();
+    NSMutableDictionary* out = [NSMutableDictionary dictionaryWithCapacity:kTouchGroupCount];
+    for (int i = 0; i < kTouchGroupCount; ++i) {
+        if (fabs(_groupDx[i]) < 0.001 && fabs(_groupDy[i]) < 0.001 && fabs(_groupScale[i] - 1.0) < 0.01)
+            continue;
+        out[keys[i]] = @{
+            @"dx" : @(_groupDx[i]),
+            @"dy" : @(_groupDy[i]),
+            @"scale" : @(_groupScale[i]),
+        };
+    }
+    if (out.count)
+        [NSUserDefaults.standardUserDefaults setObject:out forKey:kTouchLayoutPrefKey];
+    else
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:kTouchLayoutPrefKey];
+}
+
+- (NSArray<UIView*>*)groupViews
+{
+    return @[
+        _leftStick, _dpad, _rightStick, _faceCluster,
+        _l2Button, _l1Button, _l3Button, _r2Button, _r1Button, _r3Button, _selectButton, _startButton
+    ];
 }
 
 - (instancetype)initWithFrame:(CGRect)frame
@@ -778,12 +873,20 @@ static const uint16_t kDPadMasks[4] = {
         _controlsVisible = YES;
         _controlsOpacity = 0.85;
         _fpsHidden = YES;
+        _selectedGroup = 3; // faceCluster by default when editing starts
+        for (int i = 0; i < kTouchGroupCount; ++i)
+            _groupScale[i] = 1.0;
 
         _gamepadContainer = [[UIView alloc] initWithFrame:self.bounds];
         _gamepadContainer.backgroundColor = UIColor.clearColor;
         _gamepadContainer.multipleTouchEnabled = YES;
         _gamepadContainer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self addSubview:_gamepadContainer];
+
+        _faceCluster = [UIView new];
+        _faceCluster.backgroundColor = UIColor.clearColor;
+        _faceCluster.multipleTouchEnabled = YES;
+        [_gamepadContainer addSubview:_faceCluster];
 
         __weak typeof(self) weakSelf = self;
         void (^publishSticks)(uint8_t, uint8_t) = ^(uint8_t x, uint8_t y) {
@@ -796,14 +899,14 @@ static const uint16_t kDPadMasks[4] = {
                                          s->_rightStick.axisX, s->_rightStick.axisY);
         };
 
-        _l2Button = [self makeButtonWithTitle:@"L2" mask:CELL_PAD_CTRL_L2 pill:NO corner:1 glyph:BakuganGlyphNone];
-        _l1Button = [self makeButtonWithTitle:@"L1" mask:CELL_PAD_CTRL_L1 pill:YES corner:0 glyph:BakuganGlyphNone];
-        _l3Button = [self makeButtonWithTitle:@"L3" mask:CELL_PAD_CTRL_L3 pill:NO corner:0 glyph:BakuganGlyphReticle];
-        _r2Button = [self makeButtonWithTitle:@"R2" mask:CELL_PAD_CTRL_R2 pill:NO corner:2 glyph:BakuganGlyphNone];
-        _r1Button = [self makeButtonWithTitle:@"R1" mask:CELL_PAD_CTRL_R1 pill:YES corner:0 glyph:BakuganGlyphNone];
-        _r3Button = [self makeButtonWithTitle:nil mask:CELL_PAD_CTRL_R3 pill:NO corner:0 glyph:BakuganGlyphBakugan];
-        _selectButton = [self makeButtonWithTitle:@"−" mask:CELL_PAD_CTRL_SELECT pill:YES corner:0 glyph:BakuganGlyphNone];
-        _startButton = [self makeButtonWithTitle:@"+" mask:CELL_PAD_CTRL_START pill:YES corner:0 glyph:BakuganGlyphNone];
+        _l2Button = [self makeButtonWithTitle:@"L2" mask:CELL_PAD_CTRL_L2 pill:NO corner:1 glyph:BakuganGlyphNone inParent:_gamepadContainer];
+        _l1Button = [self makeButtonWithTitle:@"L1" mask:CELL_PAD_CTRL_L1 pill:YES corner:0 glyph:BakuganGlyphNone inParent:_gamepadContainer];
+        _l3Button = [self makeButtonWithTitle:@"L3" mask:CELL_PAD_CTRL_L3 pill:NO corner:0 glyph:BakuganGlyphReticle inParent:_gamepadContainer];
+        _r2Button = [self makeButtonWithTitle:@"R2" mask:CELL_PAD_CTRL_R2 pill:NO corner:2 glyph:BakuganGlyphNone inParent:_gamepadContainer];
+        _r1Button = [self makeButtonWithTitle:@"R1" mask:CELL_PAD_CTRL_R1 pill:YES corner:0 glyph:BakuganGlyphNone inParent:_gamepadContainer];
+        _r3Button = [self makeButtonWithTitle:nil mask:CELL_PAD_CTRL_R3 pill:NO corner:0 glyph:BakuganGlyphBakugan inParent:_gamepadContainer];
+        _selectButton = [self makeButtonWithTitle:@"−" mask:CELL_PAD_CTRL_SELECT pill:YES corner:0 glyph:BakuganGlyphNone inParent:_gamepadContainer];
+        _startButton = [self makeButtonWithTitle:@"+" mask:CELL_PAD_CTRL_START pill:YES corner:0 glyph:BakuganGlyphNone inParent:_gamepadContainer];
 
         _gearButton = [BakuganPadButton new];
         _gearButton.gearStyle = YES;
@@ -838,14 +941,150 @@ static const uint16_t kDPadMasks[4] = {
         _dpad = [BakuganDPadView new];
         [_gamepadContainer addSubview:_dpad];
 
-        _triButton = [self makeButtonWithTitle:nil mask:CELL_PAD_CTRL_TRIANGLE pill:NO corner:0 glyph:BakuganGlyphTriangle];
-        _sqButton = [self makeButtonWithTitle:nil mask:CELL_PAD_CTRL_SQUARE pill:NO corner:0 glyph:BakuganGlyphSquare];
-        _cirButton = [self makeButtonWithTitle:nil mask:CELL_PAD_CTRL_CIRCLE pill:NO corner:0 glyph:BakuganGlyphCircle];
-        _crossButton = [self makeButtonWithTitle:nil mask:CELL_PAD_CTRL_CROSS pill:NO corner:0 glyph:BakuganGlyphCross];
+        _triButton = [self makeButtonWithTitle:nil mask:CELL_PAD_CTRL_TRIANGLE pill:NO corner:0 glyph:BakuganGlyphTriangle inParent:_faceCluster];
+        _sqButton = [self makeButtonWithTitle:nil mask:CELL_PAD_CTRL_SQUARE pill:NO corner:0 glyph:BakuganGlyphSquare inParent:_faceCluster];
+        _cirButton = [self makeButtonWithTitle:nil mask:CELL_PAD_CTRL_CIRCLE pill:NO corner:0 glyph:BakuganGlyphCircle inParent:_faceCluster];
+        _crossButton = [self makeButtonWithTitle:nil mask:CELL_PAD_CTRL_CROSS pill:NO corner:0 glyph:BakuganGlyphCross inParent:_faceCluster];
 
+        [self buildEditOverlay];
+        [self reloadSavedLayout];
         _gamepadContainer.alpha = _controlsOpacity;
     }
     return self;
+}
+
+- (UIButton*)makeToolbarButton:(NSString*)title accent:(BOOL)accent action:(SEL)sel
+{
+    UIButton* b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    b.backgroundColor = accent ? crimson_rim(0.92) : [UIColor colorWithWhite:0.18 alpha:0.95];
+    b.layer.cornerRadius = 8.0;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = gold_rim(accent ? 0.9 : 0.45).CGColor;
+    b.contentEdgeInsets = UIEdgeInsetsMake(6, 10, 6, 10);
+    [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)buildEditOverlay
+{
+    const BOOL es = touch_ui_is_spanish();
+    _editShield = [[UIView alloc] initWithFrame:self.bounds];
+    _editShield.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.22];
+    _editShield.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _editShield.hidden = YES;
+
+    UIPinchGestureRecognizer* pinch = [[UIPinchGestureRecognizer alloc]
+        initWithTarget:self action:@selector(onEditPinch:)];
+    pinch.cancelsTouchesInView = NO;
+    [_editShield addGestureRecognizer:pinch];
+
+    _selectionLayer = [CAShapeLayer layer];
+    _selectionLayer.fillColor = [gold_rim(0.10) CGColor];
+    _selectionLayer.strokeColor = gold_rim(0.95).CGColor;
+    _selectionLayer.lineWidth = 2.0;
+    _selectionLayer.lineDashPattern = @[@6, @4];
+    [_editShield.layer addSublayer:_selectionLayer];
+    [self addSubview:_editShield];
+
+    _editToolbar = [UIView new];
+    _editToolbar.backgroundColor = [UIColor colorWithRed:0.07 green:0.08 blue:0.12 alpha:0.94];
+    _editToolbar.layer.cornerRadius = 14.0;
+    _editToolbar.layer.borderWidth = 1.2;
+    _editToolbar.layer.borderColor = gold_rim(0.8).CGColor;
+    _editToolbar.hidden = YES;
+
+    UIButton* minusBtn = [self makeToolbarButton:@"−" accent:NO action:@selector(onShrinkTapped)];
+    UIButton* plusBtn = [self makeToolbarButton:@"+" accent:NO action:@selector(onGrowTapped)];
+    _editScaleLabel = [UILabel new];
+    _editScaleLabel.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightBold];
+    _editScaleLabel.textColor = [UIColor colorWithRed:0.98 green:0.92 blue:0.78 alpha:1.0];
+    _editScaleLabel.textAlignment = NSTextAlignmentCenter;
+    _editScaleLabel.text = @"100%";
+    [_editScaleLabel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+    UIButton* resetBtn = [self makeToolbarButton:(es ? @"Restablecer" : @"Reset Default")
+                                          accent:NO action:@selector(onResetLayoutTapped)];
+    UIButton* doneBtn = [self makeToolbarButton:(es ? @"Listo" : @"Done")
+                                         accent:YES action:@selector(onDoneLayoutTapped)];
+
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[
+        minusBtn, _editScaleLabel, plusBtn, resetBtn, doneBtn
+    ]];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 8;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [_editToolbar addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.topAnchor constraintEqualToAnchor:_editToolbar.topAnchor constant:8],
+        [row.bottomAnchor constraintEqualToAnchor:_editToolbar.bottomAnchor constant:-8],
+        [row.leadingAnchor constraintEqualToAnchor:_editToolbar.leadingAnchor constant:10],
+        [row.trailingAnchor constraintEqualToAnchor:_editToolbar.trailingAnchor constant:-10],
+    ]];
+    [self addSubview:_editToolbar];
+}
+
+- (void)updateSelectionVisual
+{
+    if (!_editMode || _selectedGroup < 0 || _selectedGroup >= kTouchGroupCount) {
+        _selectionLayer.path = NULL;
+        return;
+    }
+    NSArray<UIView*>* views = [self groupViews];
+    UIView* v = views[_selectedGroup];
+    CGRect r = [_editShield convertRect:v.bounds fromView:v];
+    _selectionLayer.frame = _editShield.bounds;
+    _selectionLayer.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(r, -5, -5)
+                                                      cornerRadius:12.0].CGPath;
+    _editScaleLabel.text = [NSString stringWithFormat:@"%ld%%", lround(_groupScale[_selectedGroup] * 100.0)];
+}
+
+- (void)onShrinkTapped
+{
+    if (_selectedGroup < 0 || _selectedGroup >= kTouchGroupCount)
+        return;
+    _groupScale[_selectedGroup] = MAX(0.65, _groupScale[_selectedGroup] - 0.10);
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+}
+
+- (void)onGrowTapped
+{
+    if (_selectedGroup < 0 || _selectedGroup >= kTouchGroupCount)
+        return;
+    _groupScale[_selectedGroup] = MIN(1.65, _groupScale[_selectedGroup] + 0.10);
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+}
+
+- (void)onResetLayoutTapped
+{
+    [BakuganTouchOverlay resetSavedLayout];
+    [self reloadSavedLayout];
+}
+
+- (void)onDoneLayoutTapped
+{
+    [self persistLayout];
+    self.editMode = NO;
+    if (self.onEditFinished)
+        self.onEditFinished();
+}
+
+- (void)onEditPinch:(UIPinchGestureRecognizer*)gr
+{
+    if (!_editMode || _selectedGroup < 0 || _selectedGroup >= kTouchGroupCount)
+        return;
+    if (gr.state == UIGestureRecognizerStateBegan) {
+        _pinchBaseScale.x = _groupScale[_selectedGroup];
+    } else if (gr.state == UIGestureRecognizerStateChanged) {
+        _groupScale[_selectedGroup] = MAX(0.65, MIN(1.65, _pinchBaseScale.x * gr.scale));
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+    }
 }
 
 - (BakuganPadButton*)makeButtonWithTitle:(NSString*)title
@@ -853,6 +1092,7 @@ static const uint16_t kDPadMasks[4] = {
                                     pill:(BOOL)pill
                                   corner:(NSInteger)corner
                                    glyph:(BakuganGlyphKind)glyph
+                                inParent:(UIView*)parent
 {
     BakuganPadButton* b = [BakuganPadButton new];
     b.mask = mask;
@@ -860,24 +1100,140 @@ static const uint16_t kDPadMasks[4] = {
     b.pillShape = pill;
     b.cornerVariant = corner;
     b.glyph = glyph;
-    [_gamepadContainer addSubview:b];
+    [parent addSubview:b];
     return b;
+}
+
+- (NSInteger)groupIndexAtEditPoint:(CGPoint)pt
+{
+    NSArray<UIView*>* views = [self groupViews];
+    NSInteger best = -1;
+    CGFloat bestDist = 1e9;
+    for (NSInteger i = 0; i < kTouchGroupCount; ++i) {
+        UIView* v = views[i];
+        CGPoint local = [v convertPoint:pt fromView:_editShield];
+        if (CGRectContainsPoint(CGRectInset(v.bounds, -12, -12), local)) {
+            CGFloat d = hypot(local.x - CGRectGetMidX(v.bounds), local.y - CGRectGetMidY(v.bounds));
+            if (d < bestDist) {
+                bestDist = d;
+                best = i;
+            }
+        }
+    }
+    return best;
+}
+
+- (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event
+{
+    if (!_editMode) {
+        [super touchesBegan:touches withEvent:event];
+        return;
+    }
+    (void)event;
+    if (touches.count > 1 || _dragTouch)
+        return;
+    UITouch* t = touches.anyObject;
+    CGPoint pt = [t locationInView:_editShield];
+    if (CGRectContainsPoint(_editToolbar.frame, [t locationInView:self]))
+        return;
+    NSInteger hit = [self groupIndexAtEditPoint:pt];
+    if (hit >= 0) {
+        _selectedGroup = hit;
+        _dragTouch = t;
+        _dragLastPt = pt;
+        [self updateSelectionVisual];
+    }
+}
+
+- (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event
+{
+    if (!_editMode) {
+        [super touchesMoved:touches withEvent:event];
+        return;
+    }
+    (void)event;
+    if (_dragTouch && [touches containsObject:_dragTouch] &&
+        _selectedGroup >= 0 && _selectedGroup < kTouchGroupCount) {
+        CGPoint pt = [_dragTouch locationInView:_editShield];
+        const CGSize sz = self.bounds.size;
+        if (sz.width > 1.0 && sz.height > 1.0) {
+            _groupDx[_selectedGroup] = MAX(-0.85, MIN(0.85,
+                _groupDx[_selectedGroup] + (pt.x - _dragLastPt.x) / sz.width));
+            _groupDy[_selectedGroup] = MAX(-0.85, MIN(0.85,
+                _groupDy[_selectedGroup] + (pt.y - _dragLastPt.y) / sz.height));
+        }
+        _dragLastPt = pt;
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event
+{
+    if (!_editMode) {
+        [super touchesEnded:touches withEvent:event];
+        return;
+    }
+    (void)event;
+    if (_dragTouch && [touches containsObject:_dragTouch])
+        _dragTouch = nil;
+}
+
+- (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event
+{
+    if (!_editMode) {
+        [super touchesCancelled:touches withEvent:event];
+        return;
+    }
+    (void)event;
+    if (_dragTouch && [touches containsObject:_dragTouch])
+        _dragTouch = nil;
 }
 
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event
 {
+    if (_editMode) {
+        UIView* hit = [super hitTest:point withEvent:event];
+        if (hit && [hit isDescendantOfView:_editToolbar])
+            return hit;
+        return _editShield;
+    }
     UIView* hit = [super hitTest:point withEvent:event];
-    if (hit == self || hit == _gamepadContainer)
+    if (hit == self || hit == _gamepadContainer || hit == _faceCluster)
         return nil;
     return hit;
 }
 
 - (void)syncContainerVisibility
 {
+    if (_editMode) {
+        [self resetAllInputs];
+        _gamepadContainer.hidden = NO;
+        _gamepadContainer.alpha = MAX(0.92, _controlsOpacity);
+        _gearButton.hidden = YES;
+        _fpsLabel.hidden = YES;
+        _editShield.hidden = NO;
+        _editToolbar.hidden = NO;
+        return;
+    }
+    _dragTouch = nil;
+    _editShield.hidden = YES;
+    _editToolbar.hidden = YES;
+    _gearButton.hidden = NO;
+    _fpsLabel.hidden = _fpsHidden;
     const BOOL show = _controlsVisible && !_autoHiddenByController;
     _gamepadContainer.hidden = !show;
+    _gamepadContainer.alpha = _controlsOpacity;
     if (!show)
         [self resetAllInputs];
+}
+
+- (void)setEditMode:(BOOL)editMode
+{
+    _editMode = editMode;
+    [self syncContainerVisibility];
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
 }
 
 - (void)setControlsVisible:(BOOL)controlsVisible
@@ -895,13 +1251,15 @@ static const uint16_t kDPadMasks[4] = {
 - (void)setControlsOpacity:(CGFloat)controlsOpacity
 {
     _controlsOpacity = MAX(0.2, MIN(1.0, controlsOpacity));
-    _gamepadContainer.alpha = _controlsOpacity;
+    if (!_editMode)
+        _gamepadContainer.alpha = _controlsOpacity;
 }
 
 - (void)setFpsHidden:(BOOL)fpsHidden
 {
     _fpsHidden = fpsHidden;
-    _fpsLabel.hidden = fpsHidden;
+    if (!_editMode)
+        _fpsLabel.hidden = fpsHidden;
 }
 
 - (void)updateFPS:(double)fps
@@ -914,16 +1272,35 @@ static const uint16_t kDPadMasks[4] = {
     [_leftStick resetStick];
     [_rightStick resetStick];
     [_dpad resetInput];
-    for (UIView* v in _gamepadContainer.subviews) {
-        if ([v isKindOfClass:BakuganPadButton.class]) {
-            BakuganPadButton* b = (BakuganPadButton*)v;
-            if (b.pressed) {
-                b.pressed = NO;
-                [b updateVisualState];
+    NSArray<UIView*>* containers = @[_gamepadContainer, _faceCluster];
+    for (UIView* c in containers) {
+        for (UIView* v in c.subviews) {
+            if ([v isKindOfClass:BakuganPadButton.class]) {
+                BakuganPadButton* b = (BakuganPadButton*)v;
+                if (b.pressed) {
+                    b.pressed = NO;
+                    [b updateVisualState];
+                }
             }
         }
     }
     bakugan_ios_touch_reset();
+}
+
+- (void)applyGroup:(UIView*)view index:(int)idx baseFrame:(CGRect)base bounds:(CGRect)b
+{
+    view.transform = CGAffineTransformIdentity;
+    const CGFloat sc = _groupScale[idx];
+    CGFloat cx = CGRectGetMidX(base) + _groupDx[idx] * b.size.width;
+    CGFloat cy = CGRectGetMidY(base) + _groupDy[idx] * b.size.height;
+    const CGFloat hw = base.size.width * sc * 0.5;
+    const CGFloat hh = base.size.height * sc * 0.5;
+    cx = MAX(hw + 4.0, MIN(b.size.width - hw - 4.0, cx));
+    cy = MAX(hh + 4.0, MIN(b.size.height - hh - 4.0, cy));
+    view.frame = CGRectMake(cx - base.size.width * 0.5, cy - base.size.height * 0.5,
+                            base.size.width, base.size.height);
+    if (fabs(sc - 1.0) > 0.005)
+        view.transform = CGAffineTransformMakeScale(sc, sc);
 }
 
 - (void)layoutSubviews
@@ -949,14 +1326,14 @@ static const uint16_t kDPadMasks[4] = {
     const CGFloat r3Sz = 38.0 * s;
     const CGFloat gap = 10.0 * s;
 
-    _l2Button.frame = CGRectMake(leftX, topY, shW, shH);
-    _l1Button.frame = CGRectMake(leftX, topY + shH + gap, shW, l1H);
-    _l3Button.frame = CGRectMake(leftX + shW + gap, topY + (shH - r3Sz) * 0.5, r3Sz, r3Sz);
-    _fpsLabel.frame = CGRectMake(CGRectGetMaxX(_l3Button.frame) + 12.0, topY + 6.0, 96.0, 22.0);
+    CGRect l2F = CGRectMake(leftX, topY, shW, shH);
+    CGRect l1F = CGRectMake(leftX, topY + shH + gap, shW, l1H);
+    CGRect l3F = CGRectMake(leftX + shW + gap, topY + (shH - r3Sz) * 0.5, r3Sz, r3Sz);
+    _fpsLabel.frame = CGRectMake(CGRectGetMaxX(l3F) + 12.0, topY + 6.0, 96.0, 22.0);
 
-    _r2Button.frame = CGRectMake(rightX - shW, topY, shW, shH);
-    _r1Button.frame = CGRectMake(rightX - shW, topY + shH + gap, shW, l1H);
-    _r3Button.frame = CGRectMake(_r2Button.frame.origin.x - gap - r3Sz, topY + (shH - r3Sz) * 0.5, r3Sz, r3Sz);
+    CGRect r2F = CGRectMake(rightX - shW, topY, shW, shH);
+    CGRect r1F = CGRectMake(rightX - shW, topY + shH + gap, shW, l1H);
+    CGRect r3F = CGRectMake(r2F.origin.x - gap - r3Sz, topY + (shH - r3Sz) * 0.5, r3Sz, r3Sz);
 
     // Top center: Select / Gear / Start
     const CGFloat cx = b.size.width * 0.5;
@@ -964,32 +1341,53 @@ static const uint16_t kDPadMasks[4] = {
     const CGFloat pillH = 28.0 * s;
     const CGFloat gearSz = 30.0 * s;
     _gearButton.frame = CGRectMake(cx - gearSz * 0.5, topY + (shH - gearSz) * 0.25, gearSz, gearSz);
-    _selectButton.frame = CGRectMake(_gearButton.frame.origin.x - gap - pillW,
-                                     CGRectGetMidY(_gearButton.frame) - pillH * 0.5, pillW, pillH);
-    _startButton.frame = CGRectMake(CGRectGetMaxX(_gearButton.frame) + gap,
-                                    CGRectGetMidY(_gearButton.frame) - pillH * 0.5, pillW, pillH);
+    CGRect selF = CGRectMake(_gearButton.frame.origin.x - gap - pillW,
+                             CGRectGetMidY(_gearButton.frame) - pillH * 0.5, pillW, pillH);
+    CGRect staF = CGRectMake(CGRectGetMaxX(_gearButton.frame) + gap,
+                             CGRectGetMidY(_gearButton.frame) - pillH * 0.5, pillW, pillH);
 
     // Bottom left: Left analog stick + D-pad
     const CGFloat stickSz = 132.0 * s;
     const CGFloat dpadSz = 110.0 * s;
     const CGFloat stickY = botY - stickSz;
-    _leftStick.frame = CGRectMake(leftX, stickY, stickSz, stickSz);
-    _dpad.frame = CGRectMake(CGRectGetMaxX(_leftStick.frame) + 18.0 * s,
-                             CGRectGetMidY(_leftStick.frame) - dpadSz * 0.5, dpadSz, dpadSz);
+    CGRect lsF = CGRectMake(leftX, stickY, stickSz, stickSz);
+    CGRect dpF = CGRectMake(CGRectGetMaxX(lsF) + 18.0 * s,
+                            CGRectGetMidY(lsF) - dpadSz * 0.5, dpadSz, dpadSz);
 
-    // Bottom right: PlayStation face diamond + Right analog stick inside
+    // Bottom right: PlayStation face diamond cluster + Right analog stick inside
     const CGFloat faceSz = 48.0 * s;
     const CGFloat step = 44.0 * s;
-    const CGFloat dCenterX = rightX - step - faceSz * 0.5;
-    const CGFloat dCenterY = botY - step - faceSz * 0.5;
-    _triButton.frame = CGRectMake(dCenterX - faceSz * 0.5, dCenterY - step - faceSz * 0.5, faceSz, faceSz);
-    _crossButton.frame = CGRectMake(dCenterX - faceSz * 0.5, dCenterY + step - faceSz * 0.5, faceSz, faceSz);
-    _sqButton.frame = CGRectMake(dCenterX - step - faceSz * 0.5, dCenterY - faceSz * 0.5, faceSz, faceSz);
-    _cirButton.frame = CGRectMake(dCenterX + step - faceSz * 0.5, dCenterY - faceSz * 0.5, faceSz, faceSz);
+    const CGFloat clusterSz = step * 2.0 + faceSz;
+    CGRect fcF = CGRectMake(rightX - clusterSz, botY - clusterSz, clusterSz, clusterSz);
+    const CGFloat fcMid = clusterSz * 0.5;
+    _triButton.frame   = CGRectMake(fcMid - faceSz * 0.5, fcMid - step - faceSz * 0.5, faceSz, faceSz);
+    _crossButton.frame = CGRectMake(fcMid - faceSz * 0.5, fcMid + step - faceSz * 0.5, faceSz, faceSz);
+    _sqButton.frame    = CGRectMake(fcMid - step - faceSz * 0.5, fcMid - faceSz * 0.5, faceSz, faceSz);
+    _cirButton.frame   = CGRectMake(fcMid + step - faceSz * 0.5, fcMid - faceSz * 0.5, faceSz, faceSz);
 
-    const CGFloat rightStickX = _sqButton.frame.origin.x - 18.0 * s - stickSz * 0.88;
     const CGFloat rightStickSz = stickSz * 0.88;
-    _rightStick.frame = CGRectMake(rightStickX, botY - rightStickSz - 4.0 * s, rightStickSz, rightStickSz);
+    const CGFloat rightStickX = fcF.origin.x - 18.0 * s - rightStickSz;
+    CGRect rsF = CGRectMake(rightStickX, botY - rightStickSz - 4.0 * s, rightStickSz, rightStickSz);
+
+    [self applyGroup:_leftStick index:0 baseFrame:lsF bounds:b];
+    [self applyGroup:_dpad index:1 baseFrame:dpF bounds:b];
+    [self applyGroup:_rightStick index:2 baseFrame:rsF bounds:b];
+    [self applyGroup:_faceCluster index:3 baseFrame:fcF bounds:b];
+    [self applyGroup:_l2Button index:4 baseFrame:l2F bounds:b];
+    [self applyGroup:_l1Button index:5 baseFrame:l1F bounds:b];
+    [self applyGroup:_l3Button index:6 baseFrame:l3F bounds:b];
+    [self applyGroup:_r2Button index:7 baseFrame:r2F bounds:b];
+    [self applyGroup:_r1Button index:8 baseFrame:r1F bounds:b];
+    [self applyGroup:_r3Button index:9 baseFrame:r3F bounds:b];
+    [self applyGroup:_selectButton index:10 baseFrame:selF bounds:b];
+    [self applyGroup:_startButton index:11 baseFrame:staF bounds:b];
+
+    if (_editToolbar) {
+        const CGSize tbSz = [_editToolbar systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
+        const CGFloat tbW = MIN(b.size.width - 24.0, MAX(280.0, tbSz.width));
+        _editToolbar.frame = CGRectMake((b.size.width - tbW) * 0.5, topY + 2.0, tbW, MAX(40.0, tbSz.height));
+    }
+    [self updateSelectionVisual];
 }
 
 @end

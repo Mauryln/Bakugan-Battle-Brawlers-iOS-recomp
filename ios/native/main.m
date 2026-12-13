@@ -89,13 +89,13 @@ static NSArray<NSString*>* all_preference_keys(void)
 static void register_default_preferences(void)
 {
     [NSUserDefaults.standardUserDefaults registerDefaults:@{
-        kPrefRenderResolution : @"1080p",
-        kPrefUpscale : @"metalfx",
+        kPrefRenderResolution : @"720p",
+        kPrefUpscale : @"off",
         kPrefFXAA : @NO,
         kPrefSharpen : @0.0,
-        kPrefAniso : @16,
+        kPrefAniso : @1,
         kPrefGrade : @"off",
-        kPrefHDTextures : @YES,
+        kPrefHDTextures : @NO,
         kPrefLanguage : @"auto",
         kPrefMute : @NO,
 
@@ -373,9 +373,7 @@ static void start_diagnostics(void)
     self.secondaryProbeButton = [self makeSmallHeroButton:L(@"Test Metal", @"Probar Metal")
                                                     color:[UIColor colorWithWhite:0.52 alpha:1.0]
                                                    action:@selector(test_metal)];
-#ifndef BAKUGAN_HAS_GUEST
     self.secondaryProbeButton.hidden = YES;
-#endif
 
     self.metalStatusLabel = [UILabel new];
     self.metalStatusLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
@@ -765,24 +763,31 @@ static void start_diagnostics(void)
     self.touchOpacitySlider = opSl; self.touchOpacityValueLabel = opVal;
     self.sixaxisSensSlider = sxSl; self.sixaxisSensValueLabel = sxVal;
 
-    [stack addArrangedSubview:[self cardWithRows:@[
+    NSMutableArray<UIView*>* controlRows = [NSMutableArray arrayWithArray:@[
         [self rowWithTitle:L(@"Button Icons", @"Iconos de botones") rightView:self.promptPickerButton],
         [self rowWithTitle:L(@"Hide Touch with Controller", @"Ocultar táctil con mando") rightView:self.autoHideTouchSwitch],
         [self rowWithTitle:L(@"Touch Controls", @"Controles táctiles") rightView:self.touchVisibleSwitch],
         opRow,
+#ifdef BAKUGAN_HAS_GUEST
+        ({
+            UIButton* editBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+            [editBtn setTitle:L(@"Customize", @"Personalizar") forState:UIControlStateNormal];
+            editBtn.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+            [editBtn setTitleColor:[UIColor colorWithRed:0.35 green:0.70 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
+            [editBtn addTarget:self action:@selector(openTouchLayoutEditor) forControlEvents:UIControlEventTouchUpInside];
+            [self rowWithTitle:L(@"Touch Layout", @"Disposición táctil") rightView:editBtn];
+        }),
+#endif
         [self rowWithTitle:L(@"SIXAXIS Mode", @"Modo SIXAXIS") rightView:self.sixaxisModeButton],
         sxRow,
         [self rowWithTitle:L(@"Invert X Axis (SIXAXIS)", @"Invertir eje X (SIXAXIS)") rightView:self.sixaxisInvertXSwitch],
-    ]]];
+    ]];
+    [stack addArrangedSubview:[self cardWithRows:controlRows]];
 
     UILabel* footnote = [UILabel new];
     footnote.text = L(
-        @"Copy romfs.img or the game folder into Files → Bakugan Metal. "
-        @"Place hd_textures or button_prompts in the same root folder if needed. "
-        @"Tap ⚙ in-game to recalibrate SIXAXIS or toggle quick options.",
-        @"Copia romfs.img o la carpeta game en Archivos → Bakugan Metal. "
-        @"Coloca hd_textures o button_prompts en esa misma carpeta raíz si los necesitas. "
-        @"Pulsa ⚙ durante la partida para recalibrar SIXAXIS o cambiar opciones rápidas.");
+        @"Copy romfs.img into the game folder.",
+        @"Copia romfs.img en la carpeta del juego.");
     footnote.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
     footnote.textColor = [UIColor colorWithWhite:0.46 alpha:1.0];
     footnote.numberOfLines = 0;
@@ -991,6 +996,9 @@ static void start_diagnostics(void)
     NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
     for (NSString* key in all_preference_keys())
         [d removeObjectForKey:key];
+#ifdef BAKUGAN_HAS_GUEST
+    [BakuganTouchOverlay resetSavedLayout];
+#endif
     register_default_preferences();
     [self loadPreferencesIntoUI];
 #ifdef BAKUGAN_HAS_GUEST
@@ -999,6 +1007,46 @@ static void start_diagnostics(void)
 #endif
     self.metalStatusLabel.text = L(@"Settings reset.", @"Ajustes restablecidos.");
 }
+
+#ifdef BAKUGAN_HAS_GUEST
+- (void)openTouchLayoutEditor
+{
+    UIView* host = [[UIView alloc] initWithFrame:self.view.bounds];
+    host.backgroundColor = [UIColor colorWithRed:0.035 green:0.04 blue:0.06 alpha:1.0];
+    host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+    UIView* frameGuide = [UIView new];
+    frameGuide.backgroundColor = [UIColor colorWithRed:0.08 green:0.09 blue:0.13 alpha:0.9];
+    frameGuide.layer.cornerRadius = 10.0;
+    frameGuide.layer.borderWidth = 1.0;
+    frameGuide.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
+    frameGuide.translatesAutoresizingMaskIntoConstraints = NO;
+    [host addSubview:frameGuide];
+
+    NSLayoutConstraint* wMatch = [frameGuide.widthAnchor constraintLessThanOrEqualToAnchor:host.widthAnchor multiplier:0.94];
+    NSLayoutConstraint* hMatch = [frameGuide.heightAnchor constraintLessThanOrEqualToAnchor:host.heightAnchor multiplier:0.86];
+    [NSLayoutConstraint activateConstraints:@[
+        [frameGuide.centerXAnchor constraintEqualToAnchor:host.centerXAnchor],
+        [frameGuide.centerYAnchor constraintEqualToAnchor:host.centerYAnchor],
+        [frameGuide.widthAnchor constraintEqualToAnchor:frameGuide.heightAnchor multiplier:16.0 / 9.0],
+        wMatch, hMatch,
+        ({ NSLayoutConstraint* c = [frameGuide.widthAnchor constraintEqualToAnchor:host.widthAnchor multiplier:0.92]; c.priority = UILayoutPriorityDefaultHigh; c; }),
+    ]];
+
+    NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
+    BakuganTouchOverlay* preview = [[BakuganTouchOverlay alloc] initWithFrame:host.bounds];
+    preview.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    preview.controlsOpacity = MAX(0.25, MIN(1.0, [d doubleForKey:kPrefTouchOpacity] / 100.0));
+    preview.fpsHidden = YES;
+    preview.editMode = YES;
+    __weak UIView* weakHost = host;
+    preview.onEditFinished = ^{
+        [weakHost removeFromSuperview];
+    };
+    [host addSubview:preview];
+    [self.view addSubview:host];
+}
+#endif
 
 static NSUInteger count_files_with_prefix(NSURL* dir)
 {
@@ -1109,8 +1157,8 @@ static NSUInteger count_files_with_prefix(NSURL* dir)
                 [files fileExistsAtPath:title.path], [files fileExistsAtPath:usrdir.path],
                 is_file.boolValue, file_error.description.UTF8String ?: "none");
         self.dataStatusLabel.text = L(
-            @"Copy romfs.img or game/PS3_GAME into Files → Bakugan Metal.",
-            @"Copia romfs.img o game/PS3_GAME en Archivos → Bakugan Metal.");
+            @"Copy romfs.img into Files → Bakugan Metal.",
+            @"Copia romfs.img en Archivos → Bakugan Metal.");
         return;
     }
 
@@ -1464,6 +1512,13 @@ static int sixaxis_mode_code(NSString* pref)
         weakSelf.touchOverlay.controlsVisible = next;
         [d setBool:next forKey:kPrefTouchVisible];
         weakSelf.touchVisibleSwitch.on = next;
+    }]];
+
+    [menu addAction:[UIAlertAction actionWithTitle:L(@"Edit Touch Layout", @"Editar controles táctiles")
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction* action) {
+        (void)action;
+        weakSelf.touchOverlay.editMode = YES;
     }]];
 
     const BOOL muted = bakugan_ios_is_muted() != 0;

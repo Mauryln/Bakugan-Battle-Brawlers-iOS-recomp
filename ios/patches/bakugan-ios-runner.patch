@@ -298,7 +298,7 @@ index 833f69c..44db360 100644
 +#if defined(__APPLE__)
 +        if (ios_cap_ms > 0.0) {
 +            const double pnow = (double)qpc_now() * 1000.0 / s_qpc_freq;
-+            if (ios_next_present_ms > 0.0 && pnow < ios_next_present_ms - 0.5)
++            if (ios_next_present_ms > 0.0 && pnow < ios_next_present_ms - 3.0)
 +                return false;
 +            if (ios_next_present_ms == 0.0 || pnow - ios_next_present_ms > ios_cap_ms)
 +                ios_next_present_ms = pnow;
@@ -320,21 +320,24 @@ index 833f69c..44db360 100644
  #ifdef _WIN32
          /* When the 3-parity ring is full or the next parity's GPU fence is
           * still pending, keep pumping window messages and guest ticks. */
-@@ -683,7 +735,20 @@ static DWORD WINAPI frame_clock(LPVOID)
+@@ -683,7 +735,23 @@ static DWORD WINAPI frame_clock(LPVOID)
                  s_wait_n++;
              }
          }
 +#elif defined(__APPLE__)
-+        if (!flip_notified && !cellGcm_fifo_has_commands()) {
++        const bool waiting_present = flip_pending && ios_next_present_ms > 0.0;
++        if (!flip_notified && (waiting_present || !cellGcm_fifo_has_commands())) {
 +            const double tnow = (double)qpc_now() * 1000.0 / s_qpc_freq;
 +            double wait_ms = next_tick - tnow;
-+            if (flip_pending && ios_next_present_ms > 0.0) {
-+                const double pwait = ios_next_present_ms - tnow;
-+                if (pwait < wait_ms) wait_ms = pwait;
++            if (waiting_present) {
++                const double pwait = (ios_next_present_ms - 3.0) - tnow;
++                if (pwait > 0.0 && pwait < wait_ms) wait_ms = pwait;
 +            }
-+            if (wait_ms >= 1.5) {
++            if (wait_ms >= 1.2) {
 +                if (wait_ms > 8.0) wait_ms = 8.0;
 +                cellGcm_fifo_kick_wait((unsigned)wait_ms);
++            } else if (wait_ms > 0.15) {
++                usleep((useconds_t)(wait_ms * 800.0));
 +            }
 +        }
  #else

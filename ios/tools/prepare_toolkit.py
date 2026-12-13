@@ -625,6 +625,7 @@ replace(
     u32 location, offset;
     u32 w, h;
     u32 host_w, host_h;
+    u32 snap_w, snap_h;
     u32 handle;""",
 )
 replace(
@@ -729,6 +730,13 @@ replace(
 )
 replace(
     engine,
+    """    u32 want_w = rt_w > g.width ? rt_w : g.width;
+    u32 want_h = rt_h > g.height ? rt_h : g.height;""",
+    """    u32 want_w = rt_w ? rt_w : g.width;
+    u32 want_h = rt_h ? rt_h : g.height;""",
+)
+replace(
+    engine,
     """    const u32 handle = g.be->depth_target_create(g.be->user, want_w, want_h);
     if (!handle)
         return (slot < g.n_zdepths && g.zdepths[slot].handle) ? slot : ENG_INVALID;
@@ -749,20 +757,48 @@ replace(
     if (z->handle) g.be->depth_target_release(g.be->user, z->handle);
     if (z->snapshot) g.be->texture_release(g.be->user, z->snapshot);
     z->location = location; z->offset = offset;
-    z->w = want_w; z->h = want_h; z->host_w = host_w; z->host_h = host_h;""",
+    z->w = want_w; z->h = want_h; z->host_w = host_w; z->host_h = host_h;
+    z->snap_w = 0; z->snap_h = 0;""",
 )
 replace(
     engine,
-    "    const u32 tex = g.be->depth_snapshot(g.be->user, z->handle, z->w, z->h);",
-    "    const u32 tex = g.be->depth_snapshot(g.be->user, z->handle, z->host_w ? z->host_w : z->w, z->host_h ? z->host_h : z->h);",
-)
-replace(
-    engine,
-    """    if (!tex) return 0;
-    z->snapshot = tex;""",
-    """    if (!tex) return 0;
+    """static u32 eng_zdepth_snapshot(u32 slot)
+{
+    eng_zdepth* z = &g.zdepths[slot];
+    if (!z->handle || !z->had_write) return 0;
+    if (z->snapshot_valid && z->snapshot) return z->snapshot;
+    if (!g.be->depth_snapshot) return 0;
+    const u32 tex = g.be->depth_snapshot(g.be->user, z->handle, z->w, z->h);
+    if (!tex) return 0;
+    z->snapshot = tex;
+    z->snapshot_valid = 1;
+    return tex;
+}""",
+    """static u32 eng_zdepth_snapshot(u32 slot, u32 req_w, u32 req_h)
+{
+    eng_zdepth* z = &g.zdepths[slot];
+    if (!z->handle || !z->had_write) return 0;
+    const u32 sw = (req_w && req_w < z->w) ? req_w : z->w;
+    const u32 sh = (req_h && req_h < z->h) ? req_h : z->h;
+    u32 host_sw = (z->host_w && z->w) ? (u32)((u64)sw * z->host_w / z->w) : sw;
+    u32 host_sh = (z->host_h && z->h) ? (u32)((u64)sh * z->host_h / z->h) : sh;
+    if (!host_sw) host_sw = 1u;
+    if (!host_sh) host_sh = 1u;
+    if (z->host_w && host_sw > z->host_w) host_sw = z->host_w;
+    if (z->host_h && host_sh > z->host_h) host_sh = z->host_h;
+    if (z->snapshot_valid && z->snapshot &&
+        z->snap_w == host_sw && z->snap_h == host_sh)
+        return z->snapshot;
+    if (!g.be->depth_snapshot) return 0;
+    const u32 tex = g.be->depth_snapshot(g.be->user, z->handle, host_sw, host_sh);
+    if (!tex) return 0;
     if (z->snapshot) g.be->texture_release(g.be->user, z->snapshot);
-    z->snapshot = tex;""",
+    z->snapshot = tex;
+    z->snap_w = host_sw;
+    z->snap_h = host_sh;
+    z->snapshot_valid = 1;
+    return tex;
+}""",
 )
 replace(
     engine,
@@ -843,7 +879,7 @@ replace(
                 if (snap) { textures[u] = snap; continue; }
             }""",
     """            if (base_fmt == RSX_TEX_FMT_DEPTH24_D8 && current_zslot != (u32)zsrc) {
-                const u32 snap = eng_zdepth_snapshot((u32)zsrc);
+                const u32 snap = eng_zdepth_snapshot((u32)zsrc, t.width, t.height);
                 if (snap) {
                     samplers[u].min_linear = 0;
                     samplers[u].mag_linear = 0;
@@ -871,7 +907,7 @@ replace(
             for (u32 i = 0; i < g.n_zdepths; i++)
                 if (g.zdepths[i].location == t.location &&
                     g.zdepths[i].offset == t.offset && current_zslot != i) {
-                    const u32 snap = eng_zdepth_snapshot(i);
+                    const u32 snap = eng_zdepth_snapshot(i, t.width, t.height);
                     if (snap) {
                         samplers[u].min_linear = 0;
                         samplers[u].mag_linear = 0;
@@ -908,8 +944,132 @@ replace(
     engine,
     """#define ENG_TEXHASH_FULL_EVERY  8u          /* a power of two */
 #define ENG_TEXHASH_SMALL       16384u      /* at or below: full every frame */""",
-    """#define ENG_TEXHASH_FULL_EVERY  32u         /* a power of two */
+    """#define ENG_TEXHASH_FULL_EVERY  256u        /* a power of two */
 #define ENG_TEXHASH_SMALL       4096u       /* at or below: full every frame */""",
+)
+replace(
+    engine,
+    """    rsx_dsp_get_surface(&g.rsx, &sf);
+    rsx_dsp_get_viewport(&g.rsx, &vp);
+    const u32 zslot = eng_zdepth_get(sf.zeta_location, sf.zeta_offset,
+                                     sf.clip_w, sf.clip_h);""",
+    """    rsx_dsp_get_surface(&g.rsx, &sf);
+    rsx_dsp_get_viewport(&g.rsx, &vp);
+    const u32 zw = sf.clip_w > g.surfaces[target].w ? sf.clip_w : g.surfaces[target].w;
+    const u32 zh = sf.clip_h > g.surfaces[target].h ? sf.clip_h : g.surfaces[target].h;
+    const u32 zslot = eng_zdepth_get(sf.zeta_location, sf.zeta_offset, zw, zh);""",
+)
+replace(
+    engine,
+    """static int dc_push_ref(u32 vertex_id, u32 base_index)
+{
+    if (dc.n_refs >= dc.cap_refs) {
+        const u32 next = dc.cap_refs ? dc.cap_refs * 2u : 4096u;
+        rsx_vertex_ref* r = (rsx_vertex_ref*)realloc(dc.refs,
+                                                     (size_t)next * sizeof(*r));
+        if (!r) return 0;
+        dc.refs = r;
+        dc.cap_refs = next;
+    }
+    dc.refs[dc.n_refs].vertex_id = vertex_id;
+    dc.refs[dc.n_refs].base_index = base_index;
+    dc.n_refs++;
+    return 1;
+}""",
+    """static int dc_reserve_refs(u32 need)
+{
+    if (need <= dc.cap_refs) return 1;
+    u32 next = dc.cap_refs ? dc.cap_refs * 2u : 4096u;
+    while (next < need) {
+        if (next > UINT32_MAX / 2u) { next = need; break; }
+        next *= 2u;
+    }
+    rsx_vertex_ref* r = (rsx_vertex_ref*)realloc(dc.refs, (size_t)next * sizeof(*r));
+    if (!r) return 0;
+    dc.refs = r;
+    dc.cap_refs = next;
+    return 1;
+}
+
+static int dc_push_ref(u32 vertex_id, u32 base_index)
+{
+    if (!dc_reserve_refs(dc.n_refs + 1u)) return 0;
+    dc.refs[dc.n_refs].vertex_id = vertex_id;
+    dc.refs[dc.n_refs].base_index = base_index;
+    dc.n_refs++;
+    return 1;
+}""",
+)
+replace(
+    engine,
+    """            for (u32 i = 0; i < count && dc.fetch_ok; i++) {
+                const u8* p = run ? run + (size_t)i * esz
+                    : eng_guest_ptr(NULL, ia_loc, ia.offset + (first + i) * esz, esz);
+                if (!p) { dc.fetch_ok = 0; break; }
+                const u32 index = ia.is_u32
+                    ? (((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3])
+                    : (u32)((p[0] << 8) | p[1]);
+                if (restart_en && index == restart_val) {
+                    if (!rsx_restart_cut_push(&dc.cuts, &dc.n_cuts, &dc.cap_cuts,
+                                              dc.n_refs))
+                        dc.fetch_ok = 0;
+                    continue;
+                }
+                if (!dc_push_ref(index, base_index)) dc.fetch_ok = 0;
+            }""",
+    """            if (run && !restart_en) {
+                if (!dc_reserve_refs(dc.n_refs + count)) {
+                    dc.fetch_ok = 0;
+                } else {
+                    rsx_vertex_ref* dst_refs = dc.refs + dc.n_refs;
+                    if (ia.is_u32) {
+                        for (u32 i = 0; i < count; i++) {
+                            u32 raw;
+                            memcpy(&raw, run + (size_t)i * 4u, 4u);
+                            dst_refs[i].vertex_id = __builtin_bswap32(raw);
+                            dst_refs[i].base_index = base_index;
+                        }
+                    } else {
+                        for (u32 i = 0; i < count; i++) {
+                            u16 raw;
+                            memcpy(&raw, run + (size_t)i * 2u, 2u);
+                            dst_refs[i].vertex_id = __builtin_bswap16(raw);
+                            dst_refs[i].base_index = base_index;
+                        }
+                    }
+                    dc.n_refs += count;
+                }
+            } else {
+                for (u32 i = 0; i < count && dc.fetch_ok; i++) {
+                    const u8* p = run ? run + (size_t)i * esz
+                        : eng_guest_ptr(NULL, ia_loc, ia.offset + (first + i) * esz, esz);
+                    if (!p) { dc.fetch_ok = 0; break; }
+                    const u32 index = ia.is_u32
+                        ? (((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3])
+                        : (u32)((p[0] << 8) | p[1]);
+                    if (restart_en && index == restart_val) {
+                        if (!rsx_restart_cut_push(&dc.cuts, &dc.n_cuts, &dc.cap_cuts,
+                                                  dc.n_refs))
+                            dc.fetch_ok = 0;
+                        continue;
+                    }
+                    if (!dc_push_ref(index, base_index)) dc.fetch_ok = 0;
+                }
+            }""",
+)
+replace(
+    engine,
+    """    for (u32 i = 0; i < dc.n_refs; i++) {
+        u8* dst = layout->stride ? dc.verts + (u64)i * layout->stride : NULL;
+        if (!rsx_vertex_fetch_one(&dc.fetch_plan, &dc.refs[i], dst)) {
+            dc.fetch_ok = 0;
+            return;
+        }
+    }""",
+    """    if (dc.n_refs && !rsx_vertex_fetch_batch(&dc.fetch_plan, dc.refs, dc.n_refs, dc.verts)) {
+        dc.fetch_ok = 0;
+        return;
+    }""",
 )
 replace(
     engine,
@@ -2295,6 +2455,31 @@ replace(
 )
 replace(
     backend,
+    """"fragment float eng_depth_fs(BOut i [[stage_in]],\\n"
+"                            depth2d<float> src [[texture(0)]],\\n"
+"                            sampler s [[sampler(0)]]) {\\n"
+"    return src.sample(s, i.uv);\\n"
+"}\\n";""",
+    """"fragment float eng_depth_fs(BOut i [[stage_in]],\\n"
+"                            depth2d<float> src [[texture(0)]]) {\\n"
+"    uint2 p = uint2(i.pos.xy);\\n"
+"    p.x = min(p.x, src.get_width() - 1u);\\n"
+"    p.y = min(p.y, src.get_height() - 1u);\\n"
+"    return src.read(p);\\n"
+"}\\n";""",
+)
+replace(
+    backend,
+    """            [e setRenderPipelineState:s_eng_depth_pso];
+            [e setFragmentTexture:src atIndex:0];
+            [e setFragmentSamplerState:s_eng_point_sampler atIndex:0];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];""",
+    """            [e setRenderPipelineState:s_eng_depth_pso];
+            [e setFragmentTexture:src atIndex:0];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];""",
+)
+replace(
+    backend,
     """static void eng_bind_vs_constants(void* user, const void* data, u32 bytes)
 {
     (void)user;
@@ -2571,6 +2756,19 @@ replace(
         }""",
 )
 
+vcompact_h = root / "libs/video/rsx_vertex_compact.h"
+replace(
+    vcompact_h,
+    """int rsx_vertex_fetch_one(
+    const rsx_vertex_fetch_plan* plan, const rsx_vertex_ref* ref, u8* out);""",
+    """int rsx_vertex_fetch_one(
+    const rsx_vertex_fetch_plan* plan, const rsx_vertex_ref* ref, u8* out);
+
+int rsx_vertex_fetch_batch(
+    const rsx_vertex_fetch_plan* plan, const rsx_vertex_ref* refs,
+    u32 count, u8* out);""",
+)
+
 vcompact = root / "libs/video/rsx_vertex_compact.c"
 replace(
     vcompact,
@@ -2768,6 +2966,200 @@ replace(
             : rsx_vertex_element_index(
                 ref->vertex_id, ref->base_index, fetch->desc.frequency,
                 (plan->divider_mask >> attr) & 1u);""",
+)
+replace(
+    vcompact,
+    """static u64 rsx_vertex_remap_hash(u64 value)""",
+    """int rsx_vertex_fetch_batch(
+    const rsx_vertex_fetch_plan* plan, const rsx_vertex_ref* refs,
+    u32 count, u8* out)
+{
+    if (!plan || (!refs && count))
+        return 0;
+    if (!count)
+        return 1;
+    if (!out && plan->layout.stride)
+        return 0;
+    const u32 stride = plan->layout.stride;
+    for (u32 slot = 0; slot < plan->layout.count; slot++) {
+        const u32 attr = plan->layout.attrs[slot];
+        const rsx_vertex_fetch_attr* fetch = &plan->attr[attr];
+        const u32 slot_off = slot * 16u;
+        const u32 vtype = fetch->desc.type;
+        const u32 vsize = fetch->desc.size;
+        if (!vtype || !vsize) {
+            u8* dst = out + slot_off;
+            for (u32 i = 0; i < count; i++, dst += stride)
+                memcpy(dst, fetch->default_value, 16u);
+            continue;
+        }
+        const u32 fstride = fetch->stride;
+        if (fetch->stable_base && fetch->desc.frequency <= 1u) {
+            const u8* sbase = fetch->stable_base;
+            const u32 sfirst = fetch->stable_first;
+            const u32 slast = fetch->stable_last;
+            const u32 vcount = vsize < 4u ? vsize : 4u;
+            u8* dst = out + slot_off;
+            int specialized = 1;
+            switch (vtype) {
+            case RSX_VTX_TYPE_FLOAT:
+                if (vcount == 4u) {
+                    for (u32 i = 0; i < count; i++, dst += stride) {
+                        const u32 elem = refs[i].vertex_id + refs[i].base_index;
+                        if (elem < sfirst || elem > slast) {
+                            if (attr == 0) return 0;
+                            memcpy(dst, fetch->default_value, 16u);
+                            continue;
+                        }
+                        const u8* src = sbase + (u64)(elem - sfirst) * fstride;
+#if defined(__aarch64__)
+                        vst1q_f32((float*)dst, vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(src))));
+#else
+                        float* fout = (float*)dst;
+                        for (u32 c = 0; c < 4u; c++)
+                            fout[c] = rsx_compact_be_f32(src + c * 4u);
+#endif
+                    }
+                } else {
+                    for (u32 i = 0; i < count; i++, dst += stride) {
+                        const u32 elem = refs[i].vertex_id + refs[i].base_index;
+                        if (elem < sfirst || elem > slast) {
+                            if (attr == 0) return 0;
+                            memcpy(dst, fetch->default_value, 16u);
+                            continue;
+                        }
+                        const u8* src = sbase + (u64)(elem - sfirst) * fstride;
+                        float* fout = (float*)dst;
+                        fout[0] = fout[1] = fout[2] = 0.0f;
+                        fout[3] = 1.0f;
+                        for (u32 c = 0; c < vcount; c++)
+                            fout[c] = rsx_compact_be_f32(src + c * 4u);
+                    }
+                }
+                break;
+            case RSX_VTX_TYPE_HALF:
+                for (u32 i = 0; i < count; i++, dst += stride) {
+                    const u32 elem = refs[i].vertex_id + refs[i].base_index;
+                    if (elem < sfirst || elem > slast) {
+                        if (attr == 0) return 0;
+                        memcpy(dst, fetch->default_value, 16u);
+                        continue;
+                    }
+                    const u8* src = sbase + (u64)(elem - sfirst) * fstride;
+                    float* fout = (float*)dst;
+                    fout[0] = fout[1] = fout[2] = 0.0f;
+                    fout[3] = 1.0f;
+#if defined(__aarch64__)
+                    for (u32 c = 0; c < vcount; c++) {
+                        u16 h;
+                        memcpy(&h, src + c * 2u, 2u);
+                        h = __builtin_bswap16(h);
+                        __fp16 hf;
+                        memcpy(&hf, &h, 2u);
+                        fout[c] = (float)hf;
+                    }
+#else
+                    for (u32 c = 0; c < vcount; c++)
+                        fout[c] = rsx_compact_be_f16(src + c * 2u);
+#endif
+                }
+                break;
+            case RSX_VTX_TYPE_UNORM8: {
+                const float k = 1.0f / 255.0f;
+                for (u32 i = 0; i < count; i++, dst += stride) {
+                    const u32 elem = refs[i].vertex_id + refs[i].base_index;
+                    if (elem < sfirst || elem > slast) {
+                        if (attr == 0) return 0;
+                        memcpy(dst, fetch->default_value, 16u);
+                        continue;
+                    }
+                    const u8* src = sbase + (u64)(elem - sfirst) * fstride;
+                    float* fout = (float*)dst;
+                    fout[0] = fout[1] = fout[2] = 0.0f;
+                    fout[3] = 1.0f;
+                    for (u32 c = 0; c < vcount; c++)
+                        fout[c] = (float)src[c] * k;
+                }
+                break;
+            }
+            case RSX_VTX_TYPE_SNORM16: {
+                const float k = 1.0f / 32767.0f;
+                for (u32 i = 0; i < count; i++, dst += stride) {
+                    const u32 elem = refs[i].vertex_id + refs[i].base_index;
+                    if (elem < sfirst || elem > slast) {
+                        if (attr == 0) return 0;
+                        memcpy(dst, fetch->default_value, 16u);
+                        continue;
+                    }
+                    const u8* src = sbase + (u64)(elem - sfirst) * fstride;
+                    float* fout = (float*)dst;
+                    fout[0] = fout[1] = fout[2] = 0.0f;
+                    fout[3] = 1.0f;
+                    for (u32 c = 0; c < vcount; c++) {
+                        const s16 value = (s16)((src[c * 2u] << 8) | src[c * 2u + 1u]);
+                        fout[c] = (float)value * k;
+                    }
+                }
+                break;
+            }
+            case RSX_VTX_TYPE_CMP32:
+                for (u32 i = 0; i < count; i++, dst += stride) {
+                    const u32 elem = refs[i].vertex_id + refs[i].base_index;
+                    if (elem < sfirst || elem > slast) {
+                        if (attr == 0) return 0;
+                        memcpy(dst, fetch->default_value, 16u);
+                        continue;
+                    }
+                    const u8* src = sbase + (u64)(elem - sfirst) * fstride;
+                    const u32 word = ((u32)src[0] << 24) | ((u32)src[1] << 16) |
+                                     ((u32)src[2] << 8) | (u32)src[3];
+                    s32 x = (s32)(word & 0x7FF);
+                    s32 y = (s32)((word >> 11) & 0x7FF);
+                    s32 z = (s32)((word >> 22) & 0x3FF);
+                    if (x & 0x400) x -= 0x800;
+                    if (y & 0x400) y -= 0x800;
+                    if (z & 0x200) z -= 0x400;
+                    float* fout = (float*)dst;
+                    fout[0] = (float)x * (1.0f / 1023.0f);
+                    fout[1] = (float)y * (1.0f / 1023.0f);
+                    fout[2] = (float)z * (1.0f / 511.0f);
+                    fout[3] = 1.0f;
+                }
+                break;
+            default:
+                specialized = 0;
+                break;
+            }
+            if (specialized)
+                continue;
+        }
+        u8* dst = out + slot_off;
+        for (u32 i = 0; i < count; i++, dst += stride) {
+            const u32 element = (fetch->desc.frequency <= 1u)
+                ? (refs[i].vertex_id + refs[i].base_index)
+                : rsx_vertex_element_index(
+                    refs[i].vertex_id, refs[i].base_index, fetch->desc.frequency,
+                    (plan->divider_mask >> attr) & 1u);
+            const u8* source = NULL;
+            if (fetch->stable_base &&
+                element >= fetch->stable_first && element <= fetch->stable_last) {
+                source = fetch->stable_base +
+                    (u64)(element - fetch->stable_first) * fstride;
+            } else if (!plan->inline_data && plan->guest_ptr) {
+                const u32 offset = plan->base_offset + fetch->desc.offset + element * fstride;
+                source = plan->guest_ptr(plan->guest_user, fetch->desc.location, offset, fetch->elem_size);
+            }
+            if (source && rsx_vertex_decode_element(vtype, vsize, source, (float*)dst))
+                continue;
+            if (attr == 0)
+                return 0;
+            memcpy(dst, fetch->default_value, 16u);
+        }
+    }
+    return 1;
+}
+
+static u64 rsx_vertex_remap_hash(u64 value)""",
 )
 
 ppu_fs = root / "runtime/ppu/ppu_fs.cpp"

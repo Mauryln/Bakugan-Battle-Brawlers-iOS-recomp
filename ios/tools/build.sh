@@ -150,8 +150,16 @@ if [[ -n "$(find "$app" \( -iname '*.elf' -o -iname '*.iso' -o -name PS3_GAME \)
     echo "Unexpected game data in the iOS bundle" >&2
     exit 1
 fi
-if [[ -z "${BAKUGAN_APP_ICON:-}" && -f "${port_source:-}/bakugan-recomp/assets/game_icon.png" ]]; then
-    export BAKUGAN_APP_ICON="$port_source/bakugan-recomp/assets/game_icon.png"
+if [[ -z "${BAKUGAN_APP_ICON:-}" ]]; then
+    for candidate in \
+        "$root/pictures/icon/icon.jpg" \
+        "$root/pictures/icon/icon.png" \
+        "${port_source:-}/bakugan-recomp/assets/game_icon.png"; do
+        if [[ -f "$candidate" ]]; then
+            export BAKUGAN_APP_ICON="$candidate"
+            break
+        fi
+    done
 fi
 python3 "$root/ios/tools/package_ipa.py" "$app" "$root/dist/$output_name.ipa"
 
