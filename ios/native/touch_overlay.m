@@ -4,15 +4,26 @@
 #include "cellPad.h"
 #include "guest_port.h"
 
-static UIColor* neon_stroke(CGFloat alpha)
+static UIColor* gold_rim(CGFloat alpha)
 {
-    return [UIColor colorWithRed:0.36 green:0.78 blue:0.98 alpha:alpha];
+    return [UIColor colorWithRed:0.85 green:0.60 blue:0.24 alpha:alpha];
 }
 
-static UIColor* glass_fill(BOOL pressed)
+static UIColor* crimson_rim(CGFloat alpha)
 {
-    return pressed ? [UIColor colorWithRed:0.14 green:0.34 blue:0.52 alpha:0.72]
-                   : [UIColor colorWithRed:0.05 green:0.08 blue:0.13 alpha:0.46];
+    return [UIColor colorWithRed:0.88 green:0.23 blue:0.18 alpha:alpha];
+}
+
+static UIColor* obsidian_fill(BOOL pressed)
+{
+    return pressed ? [UIColor colorWithRed:0.28 green:0.09 blue:0.08 alpha:0.84]
+                   : [UIColor colorWithRed:0.055 green:0.063 blue:0.095 alpha:0.68];
+}
+
+static UIColor* inner_bevel_color(BOOL pressed)
+{
+    return pressed ? [UIColor colorWithRed:0.98 green:0.78 blue:0.35 alpha:0.55]
+                   : [UIColor colorWithRed:0.92 green:0.68 blue:0.32 alpha:0.26];
 }
 
 static UIImpactFeedbackGenerator* shared_haptic(void)
@@ -31,6 +42,8 @@ typedef NS_ENUM(NSInteger, BakuganGlyphKind) {
     BakuganGlyphSquare,
     BakuganGlyphCircle,
     BakuganGlyphCross,
+    BakuganGlyphBakugan,
+    BakuganGlyphReticle,
 };
 
 @interface BakuganPadButton : UIView
@@ -46,7 +59,9 @@ typedef NS_ENUM(NSInteger, BakuganGlyphKind) {
 
 @implementation BakuganPadButton {
     CAShapeLayer* _shape;
+    CAShapeLayer* _innerBevel;
     CAShapeLayer* _glyphLayer;
+    CAShapeLayer* _accentLayer;
     UILabel* _label;
     UIImageView* _iconView;
     UITouch* _activeTouch;
@@ -58,20 +73,32 @@ typedef NS_ENUM(NSInteger, BakuganGlyphKind) {
         self.backgroundColor = UIColor.clearColor;
         self.exclusiveTouch = NO;
         _shape = [CAShapeLayer layer];
-        _shape.lineWidth = 1.5;
+        _shape.lineWidth = 1.6;
         [self.layer addSublayer:_shape];
 
+        _innerBevel = [CAShapeLayer layer];
+        _innerBevel.fillColor = UIColor.clearColor.CGColor;
+        _innerBevel.lineWidth = 0.9;
+        [self.layer addSublayer:_innerBevel];
+
         _glyphLayer = [CAShapeLayer layer];
-        _glyphLayer.lineWidth = 2.0;
+        _glyphLayer.lineWidth = 2.2;
         _glyphLayer.lineCap = kCALineCapRound;
         _glyphLayer.lineJoin = kCALineJoinRound;
         _glyphLayer.fillColor = UIColor.clearColor.CGColor;
         [self.layer addSublayer:_glyphLayer];
 
+        _accentLayer = [CAShapeLayer layer];
+        _accentLayer.lineWidth = 1.4;
+        _accentLayer.lineCap = kCALineCapRound;
+        _accentLayer.lineJoin = kCALineJoinRound;
+        _accentLayer.fillColor = UIColor.clearColor.CGColor;
+        [self.layer addSublayer:_accentLayer];
+
         _label = [UILabel new];
         _label.textAlignment = NSTextAlignmentCenter;
-        _label.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-        _label.textColor = [UIColor colorWithWhite:0.94 alpha:0.95];
+        _label.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+        _label.textColor = [UIColor colorWithRed:0.96 green:0.91 blue:0.80 alpha:0.96];
         _label.adjustsFontSizeToFitWidth = YES;
         _label.minimumScaleFactor = 0.7;
         [self addSubview:_label];
@@ -98,7 +125,7 @@ typedef NS_ENUM(NSInteger, BakuganGlyphKind) {
         UIImageSymbolConfiguration* cfg =
             [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightMedium];
         _iconView.image = [UIImage systemImageNamed:@"gearshape.fill" withConfiguration:cfg];
-        _iconView.tintColor = [UIColor colorWithWhite:0.86 alpha:0.85];
+        _iconView.tintColor = gold_rim(0.92);
         _iconView.hidden = NO;
         _label.hidden = YES;
     } else {
@@ -108,19 +135,87 @@ typedef NS_ENUM(NSInteger, BakuganGlyphKind) {
     [self updateVisualState];
 }
 
+- (UIColor*)attributeAccentColor
+{
+    switch (_glyph) {
+    case BakuganGlyphTriangle: return [UIColor colorWithRed:0.21 green:0.83 blue:0.54 alpha:1.0]; // Ventus emerald
+    case BakuganGlyphCircle:   return [UIColor colorWithRed:1.00 green:0.29 blue:0.24 alpha:1.0]; // Pyrus crimson
+    case BakuganGlyphCross:    return [UIColor colorWithRed:0.23 green:0.64 blue:1.00 alpha:1.0]; // Aquos sapphire
+    case BakuganGlyphSquare:   return [UIColor colorWithRed:0.77 green:0.42 blue:1.00 alpha:1.0]; // Darkus violet
+    case BakuganGlyphBakugan:  return [UIColor colorWithRed:1.00 green:0.42 blue:0.24 alpha:1.0]; // Pyrus core flame
+    case BakuganGlyphReticle:  return gold_rim(1.0);
+    case BakuganGlyphNone:     return crimson_rim(1.0);
+    }
+}
+
 - (void)updateVisualState
 {
-    _shape.fillColor = glass_fill(_pressed).CGColor;
+    _shape.fillColor = obsidian_fill(_pressed).CGColor;
+    _innerBevel.strokeColor = inner_bevel_color(_pressed).CGColor;
     if (_gearStyle) {
-        _shape.strokeColor = [UIColor colorWithWhite:0.65 alpha:_pressed ? 0.85 : 0.38].CGColor;
+        _shape.strokeColor = gold_rim(_pressed ? 0.95 : 0.48).CGColor;
+        _shape.shadowColor = gold_rim(1.0).CGColor;
+        _shape.shadowRadius = _pressed ? 6.0 : 2.0;
+        _shape.shadowOpacity = _pressed ? 0.65f : 0.15f;
+    } else if (_glyph == BakuganGlyphTriangle || _glyph == BakuganGlyphCircle ||
+               _glyph == BakuganGlyphCross || _glyph == BakuganGlyphSquare) {
+        UIColor* attr = [self attributeAccentColor];
+        _shape.strokeColor = [attr colorWithAlphaComponent:(_pressed ? 1.0 : 0.72)].CGColor;
+        _shape.shadowColor = attr.CGColor;
+        _shape.shadowRadius = _pressed ? 8.0 : 3.0;
+        _shape.shadowOpacity = _pressed ? 0.85f : 0.32f;
+    } else if (_glyph == BakuganGlyphBakugan) {
+        _shape.strokeColor = crimson_rim(_pressed ? 1.0 : 0.88).CGColor;
+        _shape.shadowColor = [UIColor colorWithRed:1.0 green:0.35 blue:0.20 alpha:1.0].CGColor;
+        _shape.shadowRadius = _pressed ? 9.0 : 4.0;
+        _shape.shadowOpacity = _pressed ? 0.90f : 0.42f;
     } else {
-        _shape.strokeColor = neon_stroke(_pressed ? 1.0 : 0.78).CGColor;
+        _shape.strokeColor = gold_rim(_pressed ? 1.0 : 0.78).CGColor;
+        _shape.shadowColor = crimson_rim(1.0).CGColor;
+        _shape.shadowRadius = _pressed ? 7.0 : 2.5;
+        _shape.shadowOpacity = _pressed ? 0.75f : 0.25f;
     }
-    _shape.shadowColor = neon_stroke(1.0).CGColor;
     _shape.shadowOffset = CGSizeZero;
-    _shape.shadowRadius = _pressed ? 7.0 : 2.5;
-    _shape.shadowOpacity = _pressed ? 0.75f : (_gearStyle ? 0.0f : 0.25f);
-    _label.transform = _pressed ? CGAffineTransformMakeScale(0.94, 0.94) : CGAffineTransformIdentity;
+    _label.transform = _pressed ? CGAffineTransformMakeScale(0.93, 0.93) : CGAffineTransformIdentity;
+}
+
+- (UIBezierPath*)shapePathForRect:(CGRect)b
+{
+    if (_cornerVariant == 1) {
+        UIBezierPath* shoulder = [UIBezierPath bezierPath];
+        const CGFloat x0 = b.origin.x, y0 = b.origin.y;
+        const CGFloat w = b.size.width, h = b.size.height;
+        [shoulder moveToPoint:CGPointMake(x0 + w * 0.34, y0)];
+        [shoulder addLineToPoint:CGPointMake(x0 + w - 10, y0)];
+        [shoulder addQuadCurveToPoint:CGPointMake(x0 + w, y0 + 10) controlPoint:CGPointMake(x0 + w, y0)];
+        [shoulder addLineToPoint:CGPointMake(x0 + w, y0 + h - 10)];
+        [shoulder addQuadCurveToPoint:CGPointMake(x0 + w - 10, y0 + h) controlPoint:CGPointMake(x0 + w, y0 + h)];
+        [shoulder addLineToPoint:CGPointMake(x0 + 12, y0 + h)];
+        [shoulder addQuadCurveToPoint:CGPointMake(x0, y0 + h - 12) controlPoint:CGPointMake(x0, y0 + h)];
+        [shoulder addLineToPoint:CGPointMake(x0, y0 + h * 0.44)];
+        [shoulder addQuadCurveToPoint:CGPointMake(x0 + w * 0.34, y0) controlPoint:CGPointMake(x0, y0)];
+        [shoulder closePath];
+        return shoulder;
+    }
+    if (_cornerVariant == 2) {
+        UIBezierPath* shoulder = [UIBezierPath bezierPath];
+        const CGFloat x0 = b.origin.x, y0 = b.origin.y;
+        const CGFloat w = b.size.width, h = b.size.height;
+        [shoulder moveToPoint:CGPointMake(x0 + 10, y0)];
+        [shoulder addLineToPoint:CGPointMake(x0 + w * 0.66, y0)];
+        [shoulder addQuadCurveToPoint:CGPointMake(x0 + w, y0 + h * 0.44) controlPoint:CGPointMake(x0 + w, y0)];
+        [shoulder addLineToPoint:CGPointMake(x0 + w, y0 + h - 12)];
+        [shoulder addQuadCurveToPoint:CGPointMake(x0 + w - 12, y0 + h) controlPoint:CGPointMake(x0 + w, y0 + h)];
+        [shoulder addLineToPoint:CGPointMake(x0 + 10, y0 + h)];
+        [shoulder addQuadCurveToPoint:CGPointMake(x0, y0 + h - 10) controlPoint:CGPointMake(x0, y0 + h)];
+        [shoulder addLineToPoint:CGPointMake(x0, y0 + 10)];
+        [shoulder addQuadCurveToPoint:CGPointMake(x0 + 10, y0) controlPoint:CGPointMake(x0, y0)];
+        [shoulder closePath];
+        return shoulder;
+    }
+    if (_pillShape)
+        return [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:b.size.height * 0.5];
+    return [UIBezierPath bezierPathWithOvalInRect:b];
 }
 
 - (void)layoutSubviews
@@ -131,77 +226,87 @@ typedef NS_ENUM(NSInteger, BakuganGlyphKind) {
         return;
 
     _shape.frame = b;
+    _innerBevel.frame = b;
     _glyphLayer.frame = b;
+    _accentLayer.frame = b;
     _label.frame = CGRectInset(b, 4, 2);
     _iconView.frame = CGRectInset(b, 7, 7);
 
-    UIBezierPath* path = nil;
-    if (_cornerVariant == 1) {
-        path = [UIBezierPath bezierPathWithRoundedRect:b
-                                    byRoundingCorners:UIRectCornerTopLeft | UIRectCornerBottomRight | UIRectCornerTopRight | UIRectCornerBottomLeft
-                                          cornerRadii:CGSizeMake(14, 14)];
-        UIBezierPath* shoulder = [UIBezierPath bezierPath];
-        const CGFloat w = b.size.width, h = b.size.height;
-        [shoulder moveToPoint:CGPointMake(w * 0.34, 0)];
-        [shoulder addLineToPoint:CGPointMake(w - 10, 0)];
-        [shoulder addQuadCurveToPoint:CGPointMake(w, 10) controlPoint:CGPointMake(w, 0)];
-        [shoulder addLineToPoint:CGPointMake(w, h - 10)];
-        [shoulder addQuadCurveToPoint:CGPointMake(w - 10, h) controlPoint:CGPointMake(w, h)];
-        [shoulder addLineToPoint:CGPointMake(12, h)];
-        [shoulder addQuadCurveToPoint:CGPointMake(0, h - 12) controlPoint:CGPointMake(0, h)];
-        [shoulder addLineToPoint:CGPointMake(0, h * 0.44)];
-        [shoulder addQuadCurveToPoint:CGPointMake(w * 0.34, 0) controlPoint:CGPointMake(0, 0)];
-        [shoulder closePath];
-        path = shoulder;
-    } else if (_cornerVariant == 2) {
-        UIBezierPath* shoulder = [UIBezierPath bezierPath];
-        const CGFloat w = b.size.width, h = b.size.height;
-        [shoulder moveToPoint:CGPointMake(10, 0)];
-        [shoulder addLineToPoint:CGPointMake(w * 0.66, 0)];
-        [shoulder addQuadCurveToPoint:CGPointMake(w, h * 0.44) controlPoint:CGPointMake(w, 0)];
-        [shoulder addLineToPoint:CGPointMake(w, h - 12)];
-        [shoulder addQuadCurveToPoint:CGPointMake(w - 12, h) controlPoint:CGPointMake(w, h)];
-        [shoulder addLineToPoint:CGPointMake(10, h)];
-        [shoulder addQuadCurveToPoint:CGPointMake(0, h - 10) controlPoint:CGPointMake(0, h)];
-        [shoulder addLineToPoint:CGPointMake(0, 10)];
-        [shoulder addQuadCurveToPoint:CGPointMake(10, 0) controlPoint:CGPointMake(0, 0)];
-        [shoulder closePath];
-        path = shoulder;
-    } else if (_pillShape) {
-        path = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:b.size.height * 0.5];
-    } else {
-        path = [UIBezierPath bezierPathWithOvalInRect:b];
-    }
-    _shape.path = path.CGPath;
+    _shape.path = [self shapePathForRect:b].CGPath;
+    _innerBevel.path = (_gearStyle || MIN(b.size.width, b.size.height) < 22.0)
+        ? NULL : [self shapePathForRect:CGRectInset(b, 3.0, 3.0)].CGPath;
 
+    _accentLayer.path = NULL;
     if (_glyph != BakuganGlyphNone) {
         const CGFloat cx = b.size.width * 0.5;
         const CGFloat cy = b.size.height * 0.5;
-        const CGFloat r = MIN(b.size.width, b.size.height) * 0.24;
+        const CGFloat r = MIN(b.size.width, b.size.height) * 0.25;
         UIBezierPath* gp = [UIBezierPath bezierPath];
+        UIColor* attr = [self attributeAccentColor];
+        _glyphLayer.strokeColor = [attr colorWithAlphaComponent:0.96].CGColor;
+        _glyphLayer.fillColor = UIColor.clearColor.CGColor;
+        _glyphLayer.lineWidth = 2.2;
+
         switch (_glyph) {
         case BakuganGlyphTriangle:
-            _glyphLayer.strokeColor = [UIColor colorWithRed:0.35 green:0.90 blue:0.58 alpha:0.95].CGColor;
             [gp moveToPoint:CGPointMake(cx, cy - r)];
-            [gp addLineToPoint:CGPointMake(cx + r * 0.92, cy + r * 0.72)];
-            [gp addLineToPoint:CGPointMake(cx - r * 0.92, cy + r * 0.72)];
+            [gp addLineToPoint:CGPointMake(cx + r * 0.90, cy + r * 0.72)];
+            [gp addLineToPoint:CGPointMake(cx - r * 0.90, cy + r * 0.72)];
             [gp closePath];
             break;
         case BakuganGlyphSquare:
-            _glyphLayer.strokeColor = [UIColor colorWithRed:0.95 green:0.50 blue:0.78 alpha:0.95].CGColor;
-            gp = [UIBezierPath bezierPathWithRect:CGRectMake(cx - r * 0.78, cy - r * 0.78, r * 1.56, r * 1.56)];
+            gp = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(cx - r * 0.76, cy - r * 0.76, r * 1.52, r * 1.52)
+                                            cornerRadius:2.0];
             break;
         case BakuganGlyphCircle:
-            _glyphLayer.strokeColor = [UIColor colorWithRed:0.98 green:0.46 blue:0.46 alpha:0.95].CGColor;
-            gp = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - r * 0.84, cy - r * 0.84, r * 1.68, r * 1.68)];
+            gp = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - r * 0.82, cy - r * 0.82, r * 1.64, r * 1.64)];
             break;
         case BakuganGlyphCross:
-            _glyphLayer.strokeColor = [UIColor colorWithRed:0.45 green:0.82 blue:1.00 alpha:0.98].CGColor;
-            [gp moveToPoint:CGPointMake(cx - r * 0.74, cy - r * 0.74)];
-            [gp addLineToPoint:CGPointMake(cx + r * 0.74, cy + r * 0.74)];
-            [gp moveToPoint:CGPointMake(cx + r * 0.74, cy - r * 0.74)];
-            [gp addLineToPoint:CGPointMake(cx - r * 0.74, cy + r * 0.74)];
+            [gp moveToPoint:CGPointMake(cx - r * 0.72, cy - r * 0.72)];
+            [gp addLineToPoint:CGPointMake(cx + r * 0.72, cy + r * 0.72)];
+            [gp moveToPoint:CGPointMake(cx + r * 0.72, cy - r * 0.72)];
+            [gp addLineToPoint:CGPointMake(cx - r * 0.72, cy + r * 0.72)];
             break;
+        case BakuganGlyphBakugan: {
+            // Custom Bakugan Sphere Orb emblem: outer shell + equatorial clasp + energy wings + core dot.
+            const CGFloat sr = MIN(b.size.width, b.size.height) * 0.30;
+            gp = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - sr, cy - sr, sr * 2.0, sr * 2.0)];
+            [gp moveToPoint:CGPointMake(cx - sr * 0.96, cy)];
+            [gp addQuadCurveToPoint:CGPointMake(cx + sr * 0.96, cy)
+                       controlPoint:CGPointMake(cx, cy - sr * 0.36)];
+            [gp moveToPoint:CGPointMake(cx - sr * 0.62, cy + sr * 0.45)];
+            [gp addLineToPoint:CGPointMake(cx - sr * 0.25, cy - sr * 0.35)];
+            [gp moveToPoint:CGPointMake(cx + sr * 0.62, cy + sr * 0.45)];
+            [gp addLineToPoint:CGPointMake(cx + sr * 0.25, cy - sr * 0.35)];
+
+            const CGFloat cr = sr * 0.26;
+            UIBezierPath* core = [UIBezierPath bezierPath];
+            [core moveToPoint:CGPointMake(cx, cy - cr)];
+            [core addLineToPoint:CGPointMake(cx + cr, cy)];
+            [core addLineToPoint:CGPointMake(cx, cy + cr)];
+            [core addLineToPoint:CGPointMake(cx - cr, cy)];
+            [core closePath];
+            _accentLayer.strokeColor = gold_rim(1.0).CGColor;
+            _accentLayer.fillColor = [UIColor colorWithRed:1.0 green:0.78 blue:0.26 alpha:0.9].CGColor;
+            _accentLayer.path = core.CGPath;
+            _glyphLayer.lineWidth = 1.9;
+            break;
+        }
+        case BakuganGlyphReticle: {
+            const CGFloat rr = MIN(b.size.width, b.size.height) * 0.36;
+            const CGFloat tick = rr * 0.24;
+            _glyphLayer.lineWidth = 1.4;
+            _glyphLayer.strokeColor = gold_rim(0.75).CGColor;
+            [gp moveToPoint:CGPointMake(cx, cy - rr)];
+            [gp addLineToPoint:CGPointMake(cx, cy - rr + tick)];
+            [gp moveToPoint:CGPointMake(cx, cy + rr)];
+            [gp addLineToPoint:CGPointMake(cx, cy + rr - tick)];
+            [gp moveToPoint:CGPointMake(cx - rr, cy)];
+            [gp addLineToPoint:CGPointMake(cx - rr + tick, cy)];
+            [gp moveToPoint:CGPointMake(cx + rr, cy)];
+            [gp addLineToPoint:CGPointMake(cx + rr - tick, cy)];
+            break;
+        }
         case BakuganGlyphNone:
             break;
         }
@@ -262,6 +367,8 @@ typedef NS_ENUM(NSInteger, BakuganGlyphKind) {
 
 @implementation BakuganDPadView {
     CAShapeLayer* _petals[4]; // up, right, down, left
+    CAShapeLayer* _chevrons[4];
+    CAShapeLayer* _centerEmblem;
     UITouch* _activeTouch;
     uint16_t _activeMask;
 }
@@ -276,9 +383,21 @@ static const uint16_t kDPadMasks[4] = {
         self.backgroundColor = UIColor.clearColor;
         for (int i = 0; i < 4; ++i) {
             _petals[i] = [CAShapeLayer layer];
-            _petals[i].lineWidth = 1.4;
+            _petals[i].lineWidth = 1.5;
             [self.layer addSublayer:_petals[i]];
+
+            _chevrons[i] = [CAShapeLayer layer];
+            _chevrons[i].lineWidth = 1.8;
+            _chevrons[i].lineCap = kCALineCapRound;
+            _chevrons[i].lineJoin = kCALineJoinRound;
+            _chevrons[i].fillColor = UIColor.clearColor.CGColor;
+            [self.layer addSublayer:_chevrons[i]];
         }
+        _centerEmblem = [CAShapeLayer layer];
+        _centerEmblem.fillColor = crimson_rim(0.45).CGColor;
+        _centerEmblem.strokeColor = gold_rim(0.75).CGColor;
+        _centerEmblem.lineWidth = 1.2;
+        [self.layer addSublayer:_centerEmblem];
         [self updatePetals];
     }
     return self;
@@ -318,6 +437,31 @@ static const uint16_t kDPadMasks[4] = {
     return p;
 }
 
+- (UIBezierPath*)chevronPathForIndex:(int)idx inBounds:(CGRect)b
+{
+    const CGFloat w = b.size.width;
+    const CGFloat cx = w * 0.5;
+    const CGFloat cy = b.size.height * 0.5;
+    const CGFloat tip = w * 0.39;
+    const CGFloat base = w * 0.31;
+    const CGFloat span = w * 0.08;
+    const CGPoint pts[3] = {
+        CGPointMake(-span, -base),
+        CGPointMake(0, -tip),
+        CGPointMake(span, -base),
+    };
+    const CGFloat ang = (CGFloat)idx * (CGFloat)M_PI_2;
+    const CGFloat cs = cos(ang), sn = sin(ang);
+    UIBezierPath* p = [UIBezierPath bezierPath];
+    for (int k = 0; k < 3; ++k) {
+        const CGFloat rx = cx + pts[k].x * cs - pts[k].y * sn;
+        const CGFloat ry = cy + pts[k].x * sn + pts[k].y * cs;
+        if (k == 0) [p moveToPoint:CGPointMake(rx, ry)];
+        else        [p addLineToPoint:CGPointMake(rx, ry)];
+    }
+    return p;
+}
+
 - (void)layoutSubviews
 {
     [super layoutSubviews];
@@ -327,18 +471,31 @@ static const uint16_t kDPadMasks[4] = {
     for (int i = 0; i < 4; ++i) {
         _petals[i].frame = b;
         _petals[i].path = [self petalPathForIndex:i inBounds:b].CGPath;
+        _chevrons[i].frame = b;
+        _chevrons[i].path = [self chevronPathForIndex:i inBounds:b].CGPath;
     }
+    const CGFloat cx = b.size.width * 0.5, cy = b.size.height * 0.5, d = b.size.width * 0.085;
+    UIBezierPath* dia = [UIBezierPath bezierPath];
+    [dia moveToPoint:CGPointMake(cx, cy - d)];
+    [dia addLineToPoint:CGPointMake(cx + d, cy)];
+    [dia addLineToPoint:CGPointMake(cx, cy + d)];
+    [dia addLineToPoint:CGPointMake(cx - d, cy)];
+    [dia closePath];
+    _centerEmblem.frame = b;
+    _centerEmblem.path = dia.CGPath;
 }
 
 - (void)updatePetals
 {
     for (int i = 0; i < 4; ++i) {
         const BOOL on = (_activeMask & kDPadMasks[i]) != 0;
-        _petals[i].fillColor = glass_fill(on).CGColor;
-        _petals[i].strokeColor = neon_stroke(on ? 1.0 : 0.78).CGColor;
-        _petals[i].shadowColor = neon_stroke(1.0).CGColor;
+        _petals[i].fillColor = obsidian_fill(on).CGColor;
+        _petals[i].strokeColor = gold_rim(on ? 1.0 : 0.72).CGColor;
+        _petals[i].shadowColor = crimson_rim(1.0).CGColor;
         _petals[i].shadowRadius = on ? 6.0 : 2.0;
-        _petals[i].shadowOpacity = on ? 0.7f : 0.2f;
+        _petals[i].shadowOpacity = on ? 0.75f : 0.2f;
+        _chevrons[i].strokeColor = (on ? [UIColor colorWithRed:1.0 green:0.84 blue:0.42 alpha:1.0]
+                                       : gold_rim(0.88)).CGColor;
     }
 }
 
@@ -424,6 +581,7 @@ static const uint16_t kDPadMasks[4] = {
 
 @implementation BakuganAnalogStickView {
     CAShapeLayer* _outerRing;
+    CAShapeLayer* _tickRing;
     CAGradientLayer* _glow;
     CAShapeLayer* _knobOuter;
     CAShapeLayer* _knobInner;
@@ -440,30 +598,36 @@ static const uint16_t kDPadMasks[4] = {
         _glow = [CAGradientLayer layer];
         _glow.type = kCAGradientLayerRadial;
         _glow.colors = @[
-            (id)[UIColor colorWithRed:0.15 green:0.35 blue:0.55 alpha:0.36].CGColor,
-            (id)[UIColor colorWithRed:0.06 green:0.10 blue:0.16 alpha:0.28].CGColor,
-            (id)[UIColor colorWithRed:0.03 green:0.05 blue:0.08 alpha:0.0].CGColor,
+            (id)[UIColor colorWithRed:0.65 green:0.20 blue:0.14 alpha:0.32].CGColor,
+            (id)[UIColor colorWithRed:0.14 green:0.09 blue:0.06 alpha:0.26].CGColor,
+            (id)[UIColor colorWithRed:0.03 green:0.04 blue:0.06 alpha:0.0].CGColor,
         ];
         _glow.startPoint = CGPointMake(0.5, 0.5);
         _glow.endPoint = CGPointMake(1.0, 1.0);
         [self.layer addSublayer:_glow];
 
         _outerRing = [CAShapeLayer layer];
-        _outerRing.fillColor = [UIColor colorWithRed:0.05 green:0.09 blue:0.15 alpha:0.35].CGColor;
-        _outerRing.strokeColor = neon_stroke(0.75).CGColor;
-        _outerRing.lineWidth = 1.5;
+        _outerRing.fillColor = [UIColor colorWithRed:0.055 green:0.063 blue:0.095 alpha:0.46].CGColor;
+        _outerRing.strokeColor = gold_rim(0.75).CGColor;
+        _outerRing.lineWidth = 1.6;
         [self.layer addSublayer:_outerRing];
 
+        _tickRing = [CAShapeLayer layer];
+        _tickRing.fillColor = UIColor.clearColor.CGColor;
+        _tickRing.strokeColor = crimson_rim(0.65).CGColor;
+        _tickRing.lineWidth = 1.3;
+        [self.layer addSublayer:_tickRing];
+
         _knobOuter = [CAShapeLayer layer];
-        _knobOuter.fillColor = [UIColor colorWithRed:0.09 green:0.17 blue:0.27 alpha:0.65].CGColor;
-        _knobOuter.strokeColor = neon_stroke(0.92).CGColor;
-        _knobOuter.lineWidth = 1.6;
+        _knobOuter.fillColor = [UIColor colorWithRed:0.12 green:0.07 blue:0.08 alpha:0.78].CGColor;
+        _knobOuter.strokeColor = gold_rim(0.95).CGColor;
+        _knobOuter.lineWidth = 1.8;
         [self.layer addSublayer:_knobOuter];
 
         _knobInner = [CAShapeLayer layer];
-        _knobInner.fillColor = UIColor.clearColor.CGColor;
-        _knobInner.strokeColor = neon_stroke(0.65).CGColor;
-        _knobInner.lineWidth = 1.2;
+        _knobInner.fillColor = [UIColor colorWithRed:0.88 green:0.23 blue:0.18 alpha:0.22].CGColor;
+        _knobInner.strokeColor = crimson_rim(0.88).CGColor;
+        _knobInner.lineWidth = 1.3;
         [self.layer addSublayer:_knobInner];
     }
     return self;
@@ -479,6 +643,19 @@ static const uint16_t kDPadMasks[4] = {
     _glow.cornerRadius = b.size.width * 0.5;
     _outerRing.frame = b;
     _outerRing.path = [UIBezierPath bezierPathWithOvalInRect:b].CGPath;
+
+    const CGFloat cx = b.size.width * 0.5, cy = b.size.height * 0.5;
+    const CGFloat rOuter = MIN(cx, cy) - 2.0, rInner = rOuter - 6.0;
+    UIBezierPath* ticks = [UIBezierPath bezierPath];
+    for (int k = 0; k < 8; ++k) {
+        const CGFloat ang = (CGFloat)k * (CGFloat)M_PI_4;
+        const CGFloat cs = cos(ang), sn = sin(ang);
+        [ticks moveToPoint:CGPointMake(cx + rInner * cs, cy + rInner * sn)];
+        [ticks addLineToPoint:CGPointMake(cx + rOuter * cs, cy + rOuter * sn)];
+    }
+    _tickRing.frame = b;
+    _tickRing.path = ticks.CGPath;
+
     [self positionKnobWithNormX:((CGFloat)_axisX - 128.0) / 127.0
                           normY:((CGFloat)_axisY - 128.0) / 127.0];
 }
@@ -621,10 +798,10 @@ static const uint16_t kDPadMasks[4] = {
 
         _l2Button = [self makeButtonWithTitle:@"L2" mask:CELL_PAD_CTRL_L2 pill:NO corner:1 glyph:BakuganGlyphNone];
         _l1Button = [self makeButtonWithTitle:@"L1" mask:CELL_PAD_CTRL_L1 pill:YES corner:0 glyph:BakuganGlyphNone];
-        _l3Button = [self makeButtonWithTitle:@"L3" mask:CELL_PAD_CTRL_L3 pill:NO corner:0 glyph:BakuganGlyphNone];
+        _l3Button = [self makeButtonWithTitle:@"L3" mask:CELL_PAD_CTRL_L3 pill:NO corner:0 glyph:BakuganGlyphReticle];
         _r2Button = [self makeButtonWithTitle:@"R2" mask:CELL_PAD_CTRL_R2 pill:NO corner:2 glyph:BakuganGlyphNone];
         _r1Button = [self makeButtonWithTitle:@"R1" mask:CELL_PAD_CTRL_R1 pill:YES corner:0 glyph:BakuganGlyphNone];
-        _r3Button = [self makeButtonWithTitle:@"R3" mask:CELL_PAD_CTRL_R3 pill:NO corner:0 glyph:BakuganGlyphNone];
+        _r3Button = [self makeButtonWithTitle:nil mask:CELL_PAD_CTRL_R3 pill:NO corner:0 glyph:BakuganGlyphBakugan];
         _selectButton = [self makeButtonWithTitle:@"−" mask:CELL_PAD_CTRL_SELECT pill:YES corner:0 glyph:BakuganGlyphNone];
         _startButton = [self makeButtonWithTitle:@"+" mask:CELL_PAD_CTRL_START pill:YES corner:0 glyph:BakuganGlyphNone];
 
@@ -638,13 +815,15 @@ static const uint16_t kDPadMasks[4] = {
         [self addSubview:_gearButton];
 
         _fpsLabel = [UILabel new];
-        _fpsLabel.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold];
-        _fpsLabel.textColor = [UIColor colorWithWhite:0.98 alpha:0.95];
+        _fpsLabel.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightBold];
+        _fpsLabel.textAlignment = NSTextAlignmentCenter;
+        _fpsLabel.textColor = [UIColor colorWithRed:0.98 green:0.93 blue:0.80 alpha:0.98];
+        _fpsLabel.backgroundColor = [UIColor colorWithRed:0.06 green:0.07 blue:0.11 alpha:0.74];
+        _fpsLabel.layer.cornerRadius = 11.0;
+        _fpsLabel.layer.masksToBounds = YES;
+        _fpsLabel.layer.borderWidth = 1.0;
+        _fpsLabel.layer.borderColor = gold_rim(0.55).CGColor;
         _fpsLabel.text = @"0 fps";
-        _fpsLabel.layer.shadowColor = UIColor.blackColor.CGColor;
-        _fpsLabel.layer.shadowRadius = 2.5;
-        _fpsLabel.layer.shadowOpacity = 0.85f;
-        _fpsLabel.layer.shadowOffset = CGSizeMake(0, 1);
         _fpsLabel.hidden = YES;
         [self addSubview:_fpsLabel];
 

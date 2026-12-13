@@ -30,7 +30,18 @@ replace(
 #  import <AppKit/AppKit.h>
 #else
 #  import <MetalFX/MetalFX.h>
-#endif""",
+#endif
+#include <math.h>""",
+)
+replace(
+    backend,
+    """    MTLCullMode cull;
+    MTLWinding  winding;
+} EngPipeline;""",
+    """    MTLCullMode cull;
+    MTLWinding  winding;
+    float       depth_bias, depth_bias_slope, depth_bias_clamp;
+} EngPipeline;""",
 )
 replace(
     backend,
@@ -422,17 +433,41 @@ replace(
     pad,
     """        pad_direction_motion(&data->button[CELL_PAD_BTN_OFFSET_SENSOR_X],
             up, down, left, right);""",
-    """        pad_direction_motion(&data->button[CELL_PAD_BTN_OFFSET_SENSOR_X],
-            up, down, left, right);
+    """        PadMotionPulse* ios_mp = port_no < 4 ? &s_motion_pulse[port_no] : &dummy_pulse;
+        if (up || down || left || right)
+            pad_direction_motion(&data->button[CELL_PAD_BTN_OFFSET_SENSOR_X],
+                up, down, left, right);
+        else if (!ios_mp->active)
+            pad_direction_motion(&data->button[CELL_PAD_BTN_OFFSET_SENSOR_X],
+                0, 0, 0, 0);
 #if TARGET_OS_IPHONE
-        if (port_no == 0 && !(data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] & CELL_PAD_CTRL_R3)) {
+        if (port_no == 0 && !s_motion_pulse[0].active &&
+            !(data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] & CELL_PAD_CTRL_R3)) {
             const int smode = atomic_load_explicit(&s_ios_sixaxis_mode, memory_order_relaxed);
             const int rx = (int)data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] - 128;
             const int ry = (int)data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] - 128;
             const int rs_deflected = (rx < -16 || rx > 16 || ry < -16 || ry > 16);
+            static float s_rs_throw_y = 0.0f;
+            static u64 s_rs_last_ms = 0;
+            const u64 now_ms = pad_now_ms();
+            float dt = s_rs_last_ms ? (float)(now_ms - s_rs_last_ms) * 0.001f : 0.016f;
+            s_rs_last_ms = now_ms;
+            if (dt < 0.0f) dt = 0.0f;
+            if (dt > 0.05f) dt = 0.05f;
+
+            const float fx = rs_deflected ? ((float)rx / 127.0f) : 0.0f;
+            const float fy = rs_deflected ? ((float)ry / 127.0f) : 0.0f;
+            const float target_y = ((smode == 2) || (smode == 0 && rs_deflected)) ? fy : 0.0f;
+            if (target_y < s_rs_throw_y) {
+                s_rs_throw_y = target_y;
+            } else {
+                const float max_rise = 5.5f * dt;
+                const float diff = target_y - s_rs_throw_y;
+                s_rs_throw_y += (diff < max_rise) ? diff : max_rise;
+            }
+
             int sx = 512, sy = 399, sz = 512, sg = 512;
             int apply = 0;
-
             if (smode != 2) {
                 const uint64_t sens = atomic_load_explicit(&s_ios_touch_sensors, memory_order_relaxed);
                 if (sens & (1ULL << 40)) {
@@ -443,10 +478,9 @@ replace(
                     apply = 1;
                 }
             }
-            if ((smode == 2) || (smode == 0 && rs_deflected)) {
-                const float fx = (float)rx / 127.0f;
-                const float fy = (float)ry / 127.0f;
+            if ((smode == 2) || (smode == 0 && (rs_deflected || s_rs_throw_y < -0.002f || s_rs_throw_y > 0.002f))) {
                 sx += (int)(fx * 113.0f);
+                sy += (int)(s_rs_throw_y * 340.0f);
                 sz += (int)(fy * 113.0f);
                 sg += (int)(fx * 123.0f);
                 apply = 1;
@@ -459,6 +493,16 @@ replace(
             }
         }
 #endif""",
+)
+replace(
+    pad,
+    """    if (elapsed < 100) sensors[2] = 1023;
+    else if (elapsed < 200) sensors[2] = 0;
+    else pulse->active = 0;""",
+    """    if (elapsed < 100) { sensors[1] = 59; sensors[2] = 1023; }
+    else if (elapsed < 150) { sensors[1] = 229; sensors[2] = 0; }
+    else if (elapsed < 200) { sensors[1] = 314; sensors[2] = 0; }
+    else pulse->active = 0;""",
 )
 
 audio = root / "libs/audio/cellAudio.c"
@@ -521,6 +565,16 @@ replace(
     """    RSX_BE_FMT_BC2,
     RSX_BE_FMT_BC3,
     RSX_BE_FMT_BC7,""",
+)
+replace(
+    engine_h,
+    """    u32 s_func, s_func_mask, s_write_mask, s_fail, s_zfail, s_zpass;
+    u32 bs_func, bs_fail, bs_zfail, bs_zpass;
+} rsx_be_render_state;""",
+    """    u32 s_func, s_func_mask, s_write_mask, s_fail, s_zfail, s_zpass;
+    u32 bs_func, bs_fail, bs_zfail, bs_zpass;
+    u32 poly_offset_enable, poly_offset_scale, poly_offset_bias;
+} rsx_be_render_state;""",
 )
 replace(
     engine_h,
@@ -679,6 +733,7 @@ replace(
 
     eng_zdepth* z = &g.zdepths[slot];
     if (z->handle) g.be->depth_target_release(g.be->user, z->handle);
+    if (z->snapshot) g.be->texture_release(g.be->user, z->snapshot);
     z->location = location; z->offset = offset;
     z->w = want_w; z->h = want_h; z->host_w = host_w; z->host_h = host_h;""",
 )
@@ -686,6 +741,101 @@ replace(
     engine,
     "    const u32 tex = g.be->depth_snapshot(g.be->user, z->handle, z->w, z->h);",
     "    const u32 tex = g.be->depth_snapshot(g.be->user, z->handle, z->host_w ? z->host_w : z->w, z->host_h ? z->host_h : z->h);",
+)
+replace(
+    engine,
+    """    if (!tex) return 0;
+    z->snapshot = tex;""",
+    """    if (!tex) return 0;
+    if (z->snapshot) g.be->texture_release(g.be->user, z->snapshot);
+    z->snapshot = tex;""",
+)
+replace(
+    engine,
+    """    for (u32 i = 0; i < g.n_zdepths; i++)
+        if (g.zdepths[i].handle) g.be->depth_target_release(g.be->user, g.zdepths[i].handle);""",
+    """    for (u32 i = 0; i < g.n_zdepths; i++) {
+        if (g.zdepths[i].snapshot) g.be->texture_release(g.be->user, g.zdepths[i].snapshot);
+        if (g.zdepths[i].handle) g.be->depth_target_release(g.be->user, g.zdepths[i].handle);
+    }""",
+)
+replace(
+    engine,
+    """    rs->bs_zpass     = rsx_dsp_reg(rsx, M_BACK_STENCIL_OP_ZPASS);
+    rs->depth_bounds_test = rsx_dsp_reg(rsx, M_DEPTH_BOUNDS_ENABLE) & 1;
+}""",
+    """    rs->bs_zpass     = rsx_dsp_reg(rsx, M_BACK_STENCIL_OP_ZPASS);
+    rs->depth_bounds_test = rsx_dsp_reg(rsx, M_DEPTH_BOUNDS_ENABLE) & 1;
+    rs->poly_offset_enable = rsx_dsp_reg(rsx, 0x1838u) & 1u;
+    rs->poly_offset_scale  = rs->poly_offset_enable ? rsx_dsp_reg(rsx, 0x0A60u) : 0u;
+    rs->poly_offset_bias   = rs->poly_offset_enable ? rsx_dsp_reg(rsx, 0x0A64u) : 0u;
+}""",
+)
+replace(
+    engine,
+    """    ENG_HASH_FIELD(bs_zpass);
+    ENG_HASH_FIELD(depth_bounds_test);
+#undef ENG_HASH_FIELD""",
+    """    ENG_HASH_FIELD(bs_zpass);
+    ENG_HASH_FIELD(depth_bounds_test);
+    ENG_HASH_FIELD(poly_offset_enable);
+    ENG_HASH_FIELD(poly_offset_scale);
+    ENG_HASH_FIELD(poly_offset_bias);
+#undef ENG_HASH_FIELD""",
+)
+replace(
+    engine,
+    """            if (base_fmt == RSX_TEX_FMT_DEPTH24_D8 && current_zslot != (u32)zsrc) {
+                const u32 snap = eng_zdepth_snapshot((u32)zsrc);
+                if (snap) { textures[u] = snap; continue; }
+            }""",
+    """            if (base_fmt == RSX_TEX_FMT_DEPTH24_D8 && current_zslot != (u32)zsrc) {
+                const u32 snap = eng_zdepth_snapshot((u32)zsrc);
+                if (snap) {
+                    samplers[u].min_linear = 0;
+                    samplers[u].mag_linear = 0;
+                    samplers[u].mip_linear = 0;
+                    samplers[u].mip_present = 0;
+                    textures[u] = snap;
+                    continue;
+                }
+            }""",
+)
+replace(
+    engine,
+    """        if (base_fmt == RSX_TEX_FMT_DEPTH24_D8) {
+            for (u32 i = 0; i < g.n_zdepths; i++)
+                if (g.zdepths[i].location == t.location &&
+                    g.zdepths[i].offset == t.offset && current_zslot != i) {
+                    const u32 snap = eng_zdepth_snapshot(i);
+                    if (snap) textures[u] = snap;
+                    break;
+                }
+            if (textures[u]) continue;
+        }""",
+    """        if (base_fmt == RSX_TEX_FMT_DEPTH24_D8) {
+            for (u32 i = 0; i < g.n_zdepths; i++)
+                if (g.zdepths[i].location == t.location &&
+                    g.zdepths[i].offset == t.offset && current_zslot != i) {
+                    const u32 snap = eng_zdepth_snapshot(i);
+                    if (snap) {
+                        samplers[u].min_linear = 0;
+                        samplers[u].mag_linear = 0;
+                        samplers[u].mip_linear = 0;
+                        samplers[u].mip_present = 0;
+                        textures[u] = snap;
+                    }
+                    break;
+                }
+            if (textures[u]) continue;
+        }""",
+)
+replace(
+    engine,
+    """#define ENG_TEXHASH_FULL_EVERY  8u          /* a power of two */
+#define ENG_TEXHASH_SMALL       16384u      /* at or below: full every frame */""",
+    """#define ENG_TEXHASH_FULL_EVERY  32u         /* a power of two */
+#define ENG_TEXHASH_SMALL       4096u       /* at or below: full every frame */""",
 )
 replace(
     engine,
@@ -2005,6 +2155,25 @@ replace(
     """    s_eng_pipe[slot].winding = (rs->front_face == 0x0901u)
                                    ? MTLWindingCounterClockwise
                                    : MTLWindingClockwise;
+    s_eng_pipe[slot].depth_bias = 0.0f;
+    s_eng_pipe[slot].depth_bias_slope = 0.0f;
+    s_eng_pipe[slot].depth_bias_clamp = 0.0f;
+    if (rs->poly_offset_enable) {
+        float slope = 0.0f, bias = 0.0f;
+        memcpy(&slope, &rs->poly_offset_scale, sizeof slope);
+        memcpy(&bias, &rs->poly_offset_bias, sizeof bias);
+        if (!isfinite(slope)) slope = 0.0f;
+        if (!isfinite(bias)) bias = 0.0f;
+        s_eng_pipe[slot].depth_bias = bias;
+        s_eng_pipe[slot].depth_bias_slope = slope;
+        if (rs->color_mask == 0 && rs->depth_write) {
+            float limit = fabsf(bias) / 16777215.0f + (fabsf(slope) * 3.0f) / 1024.0f;
+            if (limit > 0.02f) limit = 0.02f;
+            s_eng_pipe[slot].depth_bias_clamp =
+                (slope > 0.0f || bias > 0.0f) ? limit
+                                              : ((slope < 0.0f || bias < 0.0f) ? -limit : 0.0f);
+        }
+    }
     return slot + 1;
     }
 }""",
@@ -2125,6 +2294,7 @@ static void eng_encode_draw(id<MTLRenderCommandEncoder> enc, const EngRecord* r,
         [enc setDepthStencilState:p->ds];
         [enc setCullMode:p->cull];
         [enc setFrontFacingWinding:p->winding];
+        [enc setDepthBias:p->depth_bias slopeScale:p->depth_bias_slope clamp:p->depth_bias_clamp];
         es->pipeline = r->pipeline;
     }
     if (es->stencil_ref != r->stencil_ref) {

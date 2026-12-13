@@ -14,3 +14,4 @@
 int bakugan_ios_gc_poll(uint32_t port_no, uint16_t* buttons,
                         uint8_t* lx, uint8_t* ly, uint8_t* rx, uint8_t* ry,
                         uint8_t* l2, uint8_t* r2);
+int bakugan_ios_gc_poll_motion(uint32_t port_no, float g[3], float u[3], float rot[3]);

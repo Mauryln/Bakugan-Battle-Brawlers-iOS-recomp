@@ -7,6 +7,9 @@
 
 static os_unfair_lock s_gc_lock = OS_UNFAIR_LOCK_INIT;
 static GCController* s_gc_ports[GC_MAX_PORTS];
+static float s_gc_lp_g[GC_MAX_PORTS][3];
+static int s_gc_lp_init[GC_MAX_PORTS];
+static int s_gc_motion_logged[GC_MAX_PORTS];
 
 @interface BakuganControllerMonitor ()
 @property(nonatomic, readwrite) NSInteger connectedCount;
@@ -86,10 +89,18 @@ int bakugan_ios_gc_poll(uint32_t port_no, uint16_t* buttons,
     if (gp.rightTrigger.value > 0.1f)   b |= 0x0200u; /* R2 */
     if (gp.leftShoulder.pressed)        b |= 0x0400u; /* L1 */
     if (gp.rightShoulder.pressed)       b |= 0x0800u; /* R1 */
-    if (gp.buttonY.pressed)             b |= 0x1000u; /* TRIANGLE */
-    if (gp.buttonB.pressed)             b |= 0x2000u; /* CIRCLE */
-    if (gp.buttonA.pressed)             b |= 0x4000u; /* CROSS */
-    if (gp.buttonX.pressed)             b |= 0x8000u; /* SQUARE */
+    if (classify_controller(ctrl) == 2) {
+        /* Nintendo labels face buttons by Switch layout (A=East, B=South, X=North, Y=West). */
+        if (gp.buttonX.pressed)         b |= 0x1000u; /* TRIANGLE (North) */
+        if (gp.buttonA.pressed)         b |= 0x2000u; /* CIRCLE (East) */
+        if (gp.buttonB.pressed)         b |= 0x4000u; /* CROSS (South) */
+        if (gp.buttonY.pressed)         b |= 0x8000u; /* SQUARE (West) */
+    } else {
+        if (gp.buttonY.pressed)         b |= 0x1000u; /* TRIANGLE */
+        if (gp.buttonB.pressed)         b |= 0x2000u; /* CIRCLE */
+        if (gp.buttonA.pressed)         b |= 0x4000u; /* CROSS */
+        if (gp.buttonX.pressed)         b |= 0x8000u; /* SQUARE */
+    }
 
     if (buttons) *buttons = b;
     if (lx) *lx = axis_to_u8(gp.leftThumbstick.xAxis.value, NO);
@@ -98,6 +109,72 @@ int bakugan_ios_gc_poll(uint32_t port_no, uint16_t* buttons,
     if (ry) *ry = axis_to_u8(gp.rightThumbstick.yAxis.value, YES);
     if (l2) *l2 = trig_to_u8(gp.leftTrigger.value);
     if (r2) *r2 = trig_to_u8(gp.rightTrigger.value);
+    return 1;
+}
+
+int bakugan_ios_gc_poll_motion(uint32_t port_no, float g[3], float u[3], float rot[3])
+{
+    if (port_no >= GC_MAX_PORTS)
+        return 0;
+    GCController* ctrl = nil;
+    os_unfair_lock_lock(&s_gc_lock);
+    ctrl = s_gc_ports[port_no];
+    os_unfair_lock_unlock(&s_gc_lock);
+
+    GCMotion* m = ctrl ? ctrl.motion : nil;
+    if (!m)
+        return 0;
+    if (m.sensorsRequireManualActivation && !m.sensorsActive)
+        m.sensorsActive = YES;
+
+    float gx = 0.0f, gy = 0.0f, gz = -1.0f;
+    float ux = 0.0f, uy = 0.0f, uz = 0.0f;
+    int valid = 0;
+    if (m.hasGravityAndUserAcceleration) {
+        const GCAcceleration grav = m.gravity;
+        const GCAcceleration usr = m.userAcceleration;
+        gx = (float)grav.x; gy = (float)grav.y; gz = (float)grav.z;
+        ux = (float)usr.x;  uy = (float)usr.y;  uz = (float)usr.z;
+        valid = (gx * gx + gy * gy + gz * gz) > 0.01f;
+    } else {
+        const GCAcceleration acc = m.acceleration;
+        const float ax = (float)acc.x, ay = (float)acc.y, az = (float)acc.z;
+        if ((ax * ax + ay * ay + az * az) > 0.0025f) {
+            if (!s_gc_lp_init[port_no]) {
+                s_gc_lp_g[port_no][0] = ax;
+                s_gc_lp_g[port_no][1] = ay;
+                s_gc_lp_g[port_no][2] = az;
+                s_gc_lp_init[port_no] = 1;
+            } else {
+                s_gc_lp_g[port_no][0] = 0.9f * s_gc_lp_g[port_no][0] + 0.1f * ax;
+                s_gc_lp_g[port_no][1] = 0.9f * s_gc_lp_g[port_no][1] + 0.1f * ay;
+                s_gc_lp_g[port_no][2] = 0.9f * s_gc_lp_g[port_no][2] + 0.1f * az;
+            }
+            gx = s_gc_lp_g[port_no][0];
+            gy = s_gc_lp_g[port_no][1];
+            gz = s_gc_lp_g[port_no][2];
+            ux = ax - gx; uy = ay - gy; uz = az - gz;
+            valid = 1;
+        }
+    }
+    if (!valid)
+        return 0;
+
+    float rx = 0.0f, ry = 0.0f, rz = 0.0f;
+    if (m.hasRotationRate) {
+        const GCRotationRate rr = m.rotationRate;
+        rx = (float)rr.x; ry = (float)rr.y; rz = (float)rr.z;
+    }
+    if (g)   { g[0] = gx; g[1] = gy; g[2] = gz; }
+    if (u)   { u[0] = ux; u[1] = uy; u[2] = uz; }
+    if (rot) { rot[0] = rx; rot[1] = ry; rot[2] = rz; }
+
+    if (!s_gc_motion_logged[port_no]) {
+        s_gc_motion_logged[port_no] = 1;
+        fprintf(stderr, "[pad] GCMotion active port=%u hasGravUser=%d hasRot=%d g=(%.2f,%.2f,%.2f)\n",
+                port_no, m.hasGravityAndUserAcceleration ? 1 : 0, m.hasRotationRate ? 1 : 0,
+                (double)gx, (double)gy, (double)gz);
+    }
     return 1;
 }
 
@@ -134,15 +211,21 @@ int bakugan_ios_gc_poll(uint32_t port_no, uint16_t* buttons,
     GCController* primary = nil;
 
     os_unfair_lock_lock(&s_gc_lock);
-    for (uint32_t i = 0; i < GC_MAX_PORTS; i++)
+    for (uint32_t i = 0; i < GC_MAX_PORTS; i++) {
         s_gc_ports[i] = nil;
+        s_gc_lp_init[i] = 0;
+        s_gc_motion_logged[i] = 0;
+    }
     for (GCController* c in list) {
         if (c.extendedGamepad == nil)
             continue;
         if (!primary)
             primary = c;
-        if (count < GC_MAX_PORTS)
+        if (count < GC_MAX_PORTS) {
             s_gc_ports[count] = c;
+            if (c.motion && c.motion.sensorsRequireManualActivation)
+                c.motion.sensorsActive = YES;
+        }
         count++;
     }
     os_unfair_lock_unlock(&s_gc_lock);
@@ -161,8 +244,8 @@ int bakugan_ios_gc_poll(uint32_t port_no, uint16_t* buttons,
 
     if (changed) {
         const char* sname = (style == 1) ? "Xbox" : (style == 2) ? "Nintendo" : "PlayStation";
-        fprintf(stderr, "[pad] controllers=%ld primary='%s' prompt_style=%s (assigned J1=port0)\n",
-                (long)count, name.UTF8String ?: "", sname);
+        fprintf(stderr, "[pad] controllers=%ld primary='%s' prompt_style=%s motion=%d (assigned J1=port0)\n",
+                (long)count, name.UTF8String ?: "", sname, (primary && primary.motion) ? 1 : 0);
         if (self.onChanged)
             self.onChanged(count, name, style);
     }

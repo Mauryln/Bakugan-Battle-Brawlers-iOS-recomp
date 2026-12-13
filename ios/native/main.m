@@ -4,7 +4,9 @@
 #include <errno.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <mach/mach.h>
 #include <math.h>
+#include <os/proc.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -483,6 +485,7 @@ static void start_diagnostics(void)
         if ([[d stringForKey:kPrefButtonPrompts] isEqualToString:@"auto"]) {
             bakugan_ios_set_button_prompts(count > 0 ? style : BAKUGAN_PROMPT_PLAYSTATION);
         }
+        [self.sixaxis recalibrate];
     }
 }
 #endif
@@ -1438,6 +1441,17 @@ static int sixaxis_mode_code(NSString* pref)
     [self presentViewController:menu animated:YES completion:nil];
 }
 
+static void ios_memory_mb(double* phys_mb, double* avail_mb)
+{
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS)
+        *phys_mb = (double)info.phys_footprint / (1024.0 * 1024.0);
+    else
+        *phys_mb = 0.0;
+    *avail_mb = (double)os_proc_available_memory() / (1024.0 * 1024.0);
+}
+
 - (void)startFPSTimerIfNeeded
 {
     [self.fpsTimer invalidate];
@@ -1466,13 +1480,14 @@ static int sixaxis_mode_code(NSString* pref)
         }
         s.perfLogTicks++;
         if (advLogs && (s.perfLogTicks % 10u) == 0u) {
-            double avg = 0, p95 = 0, mx = 0;
+            double avg = 0, p95 = 0, mx = 0, ram = 0, avail = 0;
             const double pfps = bakugan_ios_perf_sample(&avg, &p95, &mx);
             unsigned hdf = 0, xf = 0, nf = 0, hdh = 0, ph = 0;
             bakugan_ios_tex_override_stats(&hdf, &xf, &nf, &hdh, &ph);
+            ios_memory_mb(&ram, &avail);
             fprintf(stderr,
-                    "[PERF] gpu='%s' fps=%.1f avg=%.2fms p95=%.2fms max=%.2fms hd_hits=%u prompt_hits=%u\n",
-                    bakugan_ios_gpu_name(), pfps, avg, p95, mx, hdh, ph);
+                    "[PERF] gpu='%s' fps=%.1f avg=%.2fms p95=%.2fms max=%.2fms ram=%.1fMB avail=%.1fMB hd_hits=%u prompt_hits=%u\n",
+                    bakugan_ios_gpu_name(), pfps, avg, p95, mx, ram, avail, hdh, ph);
         }
     }];
 }

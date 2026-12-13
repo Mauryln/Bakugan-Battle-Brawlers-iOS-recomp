@@ -25,6 +25,9 @@ void bakugan_sixaxis_calibrate(BakuganSixaxisCalibration* cal,
                                float gx, float gy, float gz,
                                int landscape_left);
 
+void bakugan_sixaxis_calibrate_vec(BakuganSixaxisCalibration* cal,
+                                   float gx, float gy, float gz);
+
 BakuganSixaxisSample bakugan_sixaxis_compute(const BakuganSixaxisCalibration* cal,
                                              float gx, float gy, float gz,
                                              float ux, float uy, float uz,
@@ -32,6 +35,14 @@ BakuganSixaxisSample bakugan_sixaxis_compute(const BakuganSixaxisCalibration* ca
                                              float sensitivity,
                                              int invert_x,
                                              int landscape_left);
+
+BakuganSixaxisSample bakugan_sixaxis_compute_vec(const BakuganSixaxisCalibration* cal,
+                                                 float gx, float gy, float gz,
+                                                 float ux, float uy, float uz,
+                                                 float rx, float ry, float rz,
+                                                 float sensitivity,
+                                                 int invert_x,
+                                                 int forward_assist);
 
 #ifdef __cplusplus
 }

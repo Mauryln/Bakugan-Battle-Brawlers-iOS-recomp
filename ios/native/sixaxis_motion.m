@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdatomic.h>
 
+#include "controller_monitor.h"
 #include "guest_port.h"
 
 static void to_screen_space(float x, float y, float z, int landscape_left, float out[3])
@@ -50,21 +51,18 @@ static uint16_t clamp_sensor(float value)
     return (uint16_t)r;
 }
 
-void bakugan_sixaxis_calibrate(BakuganSixaxisCalibration* cal,
-                               float gx, float gy, float gz,
-                               int landscape_left)
+static void calibrate_core(BakuganSixaxisCalibration* cal, float gx, float gy, float gz)
 {
     if (!cal)
         return;
-    float g[3];
-    to_screen_space(gx, gy, gz, landscape_left, g);
+    float g[3] = {gx, gy, gz};
     if (!normalize3(g)) {
         g[0] = 0.0f;
         g[1] = 0.0f;
         g[2] = -1.0f;
     }
 
-    // Project screen-right (1,0,0) onto the plane orthogonal to resting gravity
+    // Project right (1,0,0) onto the plane orthogonal to resting gravity
     // so steering stays relative to the user's comfortable holding angle.
     float right[3] = {1.0f - g[0] * g[0], -g[1] * g[0], -g[2] * g[0]};
     if (!normalize3(right)) {
@@ -90,22 +88,32 @@ void bakugan_sixaxis_calibrate(BakuganSixaxisCalibration* cal,
     cal->valid = 1;
 }
 
-BakuganSixaxisSample bakugan_sixaxis_compute(const BakuganSixaxisCalibration* cal,
-                                             float gx, float gy, float gz,
-                                             float ux, float uy, float uz,
-                                             float rx, float ry, float rz,
-                                             float sensitivity,
-                                             int invert_x,
-                                             int landscape_left)
+void bakugan_sixaxis_calibrate(BakuganSixaxisCalibration* cal,
+                               float gx, float gy, float gz,
+                               int landscape_left)
+{
+    float g[3];
+    to_screen_space(gx, gy, gz, landscape_left, g);
+    calibrate_core(cal, g[0], g[1], g[2]);
+}
+
+void bakugan_sixaxis_calibrate_vec(BakuganSixaxisCalibration* cal,
+                                   float gx, float gy, float gz)
+{
+    calibrate_core(cal, gx, gy, gz);
+}
+
+static BakuganSixaxisSample compute_core(const BakuganSixaxisCalibration* cal,
+                                         const float g[3],
+                                         const float u[3],
+                                         const float rot[3],
+                                         float sensitivity,
+                                         int invert_x,
+                                         int forward_assist)
 {
     BakuganSixaxisSample out = {512, 399, 512, 512};
     if (!cal || !cal->valid)
         return out;
-
-    float g[3], u[3], rot[3];
-    to_screen_space(gx, gy, gz, landscape_left, g);
-    to_screen_space(ux, uy, uz, landscape_left, u);
-    to_screen_space(rx, ry, rz, landscape_left, rot);
 
     float tilt_x = dot3(g, cal->right_axis);
     float tilt_z = dot3(g, cal->away_axis);
@@ -120,20 +128,52 @@ BakuganSixaxisSample bakugan_sixaxis_compute(const BakuganSixaxisCalibration* ca
 
     const float sens = sensitivity < 0.5f ? 0.5f : (sensitivity > 2.0f ? 2.0f : sensitivity);
     const float inv_x = invert_x ? -1.0f : 1.0f;
+    const float throw_up = (forward_assist && user_z > 0.0f) ? (user_up - user_z * 0.65f) : user_up;
+    const float y_gain = forward_assist ? 220.0f : 180.0f;
 
     out.sx = clamp_sensor(512.0f + (tilt_x + user_x) * sens * inv_x * 113.0f);
-    out.sy = clamp_sensor(399.0f + user_up * sens * 180.0f);
+    out.sy = clamp_sensor(399.0f + throw_up * sens * y_gain);
     out.sz = clamp_sensor(512.0f - (tilt_z + user_z) * sens * 113.0f);
     out.sg = clamp_sensor(512.0f + yaw_dps * (123.0f / 90.0f) * sens * inv_x);
     return out;
 }
 
+BakuganSixaxisSample bakugan_sixaxis_compute(const BakuganSixaxisCalibration* cal,
+                                             float gx, float gy, float gz,
+                                             float ux, float uy, float uz,
+                                             float rx, float ry, float rz,
+                                             float sensitivity,
+                                             int invert_x,
+                                             int landscape_left)
+{
+    float g[3], u[3], rot[3];
+    to_screen_space(gx, gy, gz, landscape_left, g);
+    to_screen_space(ux, uy, uz, landscape_left, u);
+    to_screen_space(rx, ry, rz, landscape_left, rot);
+    return compute_core(cal, g, u, rot, sensitivity, invert_x, 0);
+}
+
+BakuganSixaxisSample bakugan_sixaxis_compute_vec(const BakuganSixaxisCalibration* cal,
+                                                 float gx, float gy, float gz,
+                                                 float ux, float uy, float uz,
+                                                 float rx, float ry, float rz,
+                                                 float sensitivity,
+                                                 int invert_x,
+                                                 int forward_assist)
+{
+    const float g[3] = {gx, gy, gz};
+    const float u[3] = {ux, uy, uz};
+    const float rot[3] = {rx, ry, rz};
+    return compute_core(cal, g, u, rot, sensitivity, invert_x, forward_assist);
+}
+
 @interface BakuganSixaxisMotion () {
     CMMotionManager* _manager;
     NSOperationQueue* _queue;
+    dispatch_source_t _fallbackTimer;
     BakuganSixaxisCalibration _cal;
     BOOL _needsCalibrate;
-    BOOL _hasMotion;
+    BOOL _usingControllerMotion;
 }
 @end
 
@@ -180,57 +220,98 @@ BakuganSixaxisSample bakugan_sixaxis_compute(const BakuganSixaxisCalibration* ca
 
 - (void)start
 {
-    if (!_manager.isDeviceMotionAvailable)
-        return;
-    _manager.deviceMotionUpdateInterval = 1.0 / 60.0;
     @synchronized (self) {
         _needsCalibrate = YES;
+        _usingControllerMotion = NO;
     }
     __weak typeof(self) weakSelf = self;
-    [_manager startDeviceMotionUpdatesUsingReferenceFrame:CMAttitudeReferenceFrameXArbitraryZVertical
-                                                  toQueue:_queue
-                                              withHandler:^(CMDeviceMotion* motion, NSError* error) {
-        (void)error;
-        if (!motion)
-            return;
-        typeof(self) strongSelf = weakSelf;
-        if (!strongSelf)
-            return;
-        [strongSelf handleMotion:motion];
-    }];
+    if (_manager.isDeviceMotionAvailable) {
+        _manager.deviceMotionUpdateInterval = 1.0 / 100.0;
+        [_manager startDeviceMotionUpdatesUsingReferenceFrame:CMAttitudeReferenceFrameXArbitraryZVertical
+                                                      toQueue:_queue
+                                                  withHandler:^(CMDeviceMotion* motion, NSError* error) {
+            (void)error;
+            if (!motion)
+                return;
+            typeof(self) strongSelf = weakSelf;
+            if (!strongSelf)
+                return;
+            [strongSelf handleMotion:motion];
+        }];
+        return;
+    }
+    if (!_fallbackTimer) {
+        dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+        _fallbackTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
+        dispatch_source_set_timer(_fallbackTimer, DISPATCH_TIME_NOW, 16ull * NSEC_PER_MSEC, 2ull * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(_fallbackTimer, ^{
+            typeof(self) strongSelf = weakSelf;
+            if (strongSelf)
+                [strongSelf handleMotion:nil];
+        });
+        dispatch_resume(_fallbackTimer);
+    }
 }
 
 - (void)stop
 {
     if (_manager.isDeviceMotionActive)
         [_manager stopDeviceMotionUpdates];
+    if (_fallbackTimer) {
+        dispatch_source_cancel(_fallbackTimer);
+        _fallbackTimer = nil;
+    }
     bakugan_ios_touch_set_sensors(0, 512, 399, 512, 512);
 }
 
 - (void)handleMotion:(CMDeviceMotion*)motion
 {
-    const CMAcceleration g = motion.gravity;
-    const CMAcceleration u = motion.userAcceleration;
-    const CMRotationRate r = motion.rotationRate;
+    float cg[3], cu[3], crot[3];
+    const int have_gc = bakugan_ios_gc_poll_motion(0, cg, cu, crot);
 
     BakuganSixaxisSample sample;
-    BOOL active;
     @synchronized (self) {
-        active = _enabled;
-        if (!active) {
+        if (!_enabled) {
             bakugan_ios_touch_set_sensors(0, 512, 399, 512, 512);
             return;
         }
-        const int ll = _landscapeLeft ? 1 : 0;
-        if (_needsCalibrate || !_cal.valid) {
-            bakugan_sixaxis_calibrate(&_cal, (float)g.x, (float)g.y, (float)g.z, ll);
-            _needsCalibrate = NO;
+        if (have_gc) {
+            if (!_usingControllerMotion) {
+                _usingControllerMotion = YES;
+                _needsCalibrate = YES;
+                fprintf(stderr, "[sixaxis] source=controller\n");
+            }
+            if (_needsCalibrate || !_cal.valid) {
+                bakugan_sixaxis_calibrate_vec(&_cal, cg[0], cg[1], cg[2]);
+                _needsCalibrate = NO;
+            }
+            sample = bakugan_sixaxis_compute_vec(&_cal,
+                                                 cg[0], cg[1], cg[2],
+                                                 cu[0], cu[1], cu[2],
+                                                 crot[0], crot[1], crot[2],
+                                                 _sensitivity, _invertX ? 1 : 0, 1);
+        } else {
+            if (!motion)
+                return;
+            if (_usingControllerMotion) {
+                _usingControllerMotion = NO;
+                _needsCalibrate = YES;
+                fprintf(stderr, "[sixaxis] source=device\n");
+            }
+            const CMAcceleration g = motion.gravity;
+            const CMAcceleration u = motion.userAcceleration;
+            const CMRotationRate r = motion.rotationRate;
+            const int ll = _landscapeLeft ? 1 : 0;
+            if (_needsCalibrate || !_cal.valid) {
+                bakugan_sixaxis_calibrate(&_cal, (float)g.x, (float)g.y, (float)g.z, ll);
+                _needsCalibrate = NO;
+            }
+            sample = bakugan_sixaxis_compute(&_cal,
+                                             (float)g.x, (float)g.y, (float)g.z,
+                                             (float)u.x, (float)u.y, (float)u.z,
+                                             (float)r.x, (float)r.y, (float)r.z,
+                                             _sensitivity, _invertX ? 1 : 0, ll);
         }
-        sample = bakugan_sixaxis_compute(&_cal,
-                                         (float)g.x, (float)g.y, (float)g.z,
-                                         (float)u.x, (float)u.y, (float)u.z,
-                                         (float)r.x, (float)r.y, (float)r.z,
-                                         _sensitivity, _invertX ? 1 : 0, ll);
     }
     bakugan_ios_touch_set_sensors(1, sample.sx, sample.sy, sample.sz, sample.sg);
 }

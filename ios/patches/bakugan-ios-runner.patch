@@ -182,6 +182,14 @@ diff --git a/bakugan-recomp/main.cpp b/bakugan-recomp/main.cpp
 index 833f69c..44db360 100644
 --- a/bakugan-recomp/main.cpp
 +++ b/bakugan-recomp/main.cpp
+@@ -128,6 +128,6 @@ int      cellGcm_take_flip_pending(void);
+ void     cellGcm_rsx_process_fifo(void);      /* drain get -> put */
+ void     cellGcm_rsx_process_fifo_sync(void); /* stop before rendering work */
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__APPLE__)
+ void     cellGcm_fifo_kick_wait(unsigned ms);
+ int      cellGcm_fifo_has_commands(void);
+ #endif
 @@ -142,12 +142,13 @@ unsigned cellGcm_flip_request_count(void);
   * toolkit's boot harness make. All three expose the same three entry points,
   * so the frame clock below is backend-agnostic. */
@@ -233,7 +241,19 @@ index 833f69c..44db360 100644
          const bool reanchored = (prev_base_cap >= 0 && base_cap > 0)
              ? bakugan::fps_cap_reanchor_on_transition(prev_base_cap, base_cap, now, &next)
              : false;
-@@ -521,6 +531,11 @@ extern "C" int cellAudioQuit(void);
+@@ -372,7 +382,11 @@ static void fps_cap_wait(void)
+     if (remaining > 0.0) {
+         LARGE_INTEGER c;
+         const double target = now + remaining;
++#if defined(__APPLE__)
++        if (remaining > 0.004) Sleep((DWORD)((remaining - 0.003) * 1000.0));
++#else
+         if (remaining > 0.002) Sleep((DWORD)((remaining - 0.001) * 1000.0));
++#endif
+         for (;;) {
+             QueryPerformanceCounter(&c);
+             if ((double)c.QuadPart / s_qpc_freq2 >= target) break;
+@@ -521,6 +535,11 @@ extern "C" int cellAudioQuit(void);
  static volatile LONG s_shutdown_started = 0;
  static volatile LONG s_frame_clock_stop = 0;
  
@@ -271,6 +291,17 @@ index 833f69c..44db360 100644
  #ifdef _WIN32
          /* When the 3-parity ring is full or the next parity's GPU fence is
           * still pending, keep pumping window messages and guest ticks. */
+@@ -683,7 +714,10 @@ static DWORD WINAPI frame_clock(LPVOID)
+                 s_wait_n++;
+             }
+         }
++#elif defined(__APPLE__)
++        if (!flip_pending && !flip_notified && !cellGcm_fifo_has_commands())
++            cellGcm_fifo_kick_wait(1);
+ #else
+         Sleep(4);
+ #endif
+         LARGE_INTEGER _qpc_now;
 @@ -1218,7 +1245,11 @@ static bool elf_has_title_id(const char* path, const char* title)
      return false;
  }
