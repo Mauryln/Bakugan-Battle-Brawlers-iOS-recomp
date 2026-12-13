@@ -693,12 +693,24 @@ static const uint16_t kDPadMasks[4] = {
     return hit;
 }
 
+- (void)syncContainerVisibility
+{
+    const BOOL show = _controlsVisible && !_autoHiddenByController;
+    _gamepadContainer.hidden = !show;
+    if (!show)
+        [self resetAllInputs];
+}
+
 - (void)setControlsVisible:(BOOL)controlsVisible
 {
     _controlsVisible = controlsVisible;
-    _gamepadContainer.hidden = !controlsVisible;
-    if (!controlsVisible)
-        [self resetAllInputs];
+    [self syncContainerVisibility];
+}
+
+- (void)setAutoHiddenByController:(BOOL)autoHiddenByController
+{
+    _autoHiddenByController = autoHiddenByController;
+    [self syncContainerVisibility];
 }
 
 - (void)setControlsOpacity:(CGFloat)controlsOpacity

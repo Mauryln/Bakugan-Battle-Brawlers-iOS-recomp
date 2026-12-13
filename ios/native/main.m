@@ -13,7 +13,11 @@
 #ifdef BAKUGAN_HAS_GUEST
 #import <AVFoundation/AVFoundation.h>
 #import <CommonCrypto/CommonDigest.h>
+#import <Metal/Metal.h>
+#import <MetalFX/MetalFX.h>
+#include "controller_monitor.h"
 #include "guest_port.h"
+#include "ios_tex_override.h"
 #include "sixaxis_motion.h"
 #include "touch_overlay.h"
 extern void SDL_SetMainReady(void);
@@ -23,42 +27,74 @@ extern void bakugan_ios_set_save_picker(UIViewController* controller);
 
 static NSURL* diagnostic_log_url;
 
+static NSString* const kPrefRenderResolution = @"bakugan.renderResolution";
+static NSString* const kPrefUpscale = @"bakugan.upscale";
 static NSString* const kPrefFPSCap = @"bakugan.fpsCap";
 static NSString* const kPrefFXAA = @"bakugan.fxaa";
 static NSString* const kPrefSharpen = @"bakugan.sharpen";
 static NSString* const kPrefAniso = @"bakugan.aniso";
+static NSString* const kPrefGrade = @"bakugan.grade";
+static NSString* const kPrefHDTextures = @"bakugan.hdTextures";
 static NSString* const kPrefLanguage = @"bakugan.language";
 static NSString* const kPrefMute = @"bakugan.mute";
-static NSString* const kPrefFPSCounter = @"bakugan.fpsCounter";
+
 static NSString* const kPrefScreenFill = @"bakugan.screenFill";
 static NSString* const kPrefCustomViewport = @"bakugan.customViewport";
 static NSString* const kPrefPictureSize = @"bakugan.pictureSize";
 static NSString* const kPrefPosX = @"bakugan.posX";
 static NSString* const kPrefPosY = @"bakugan.posY";
+static NSString* const kPrefFPSCounter = @"bakugan.fpsCounter";
+static NSString* const kPrefMetalHUD = @"bakugan.metalHUD";
+static NSString* const kPrefAdvancedLogs = @"bakugan.advancedLogs";
+
+static NSString* const kPrefButtonPrompts = @"bakugan.buttonPrompts";
+static NSString* const kPrefAutoHideTouch = @"bakugan.autoHideTouchWithPad";
 static NSString* const kPrefTouchVisible = @"bakugan.touchVisible";
 static NSString* const kPrefTouchOpacity = @"bakugan.touchOpacity";
-static NSString* const kPrefSixaxisEnabled = @"bakugan.sixaxisEnabled";
+static NSString* const kPrefSixaxisMode = @"bakugan.sixaxisMode";
 static NSString* const kPrefSixaxisSensitivity = @"bakugan.sixaxisSensitivity";
 static NSString* const kPrefSixaxisInvertX = @"bakugan.sixaxisInvertX";
+
+static NSArray<NSString*>* all_preference_keys(void)
+{
+    return @[
+        kPrefRenderResolution, kPrefUpscale, kPrefFPSCap, kPrefFXAA, kPrefSharpen,
+        kPrefAniso, kPrefGrade, kPrefHDTextures, kPrefLanguage, kPrefMute,
+        kPrefScreenFill, kPrefCustomViewport, kPrefPictureSize, kPrefPosX, kPrefPosY,
+        kPrefFPSCounter, kPrefMetalHUD, kPrefAdvancedLogs,
+        kPrefButtonPrompts, kPrefAutoHideTouch, kPrefTouchVisible, kPrefTouchOpacity,
+        kPrefSixaxisMode, kPrefSixaxisSensitivity, kPrefSixaxisInvertX,
+    ];
+}
 
 static void register_default_preferences(void)
 {
     [NSUserDefaults.standardUserDefaults registerDefaults:@{
+        kPrefRenderResolution : @"1080p",
+        kPrefUpscale : @"metalfx",
         kPrefFPSCap : @"30",
         kPrefFXAA : @NO,
         kPrefSharpen : @0.0,
         kPrefAniso : @16,
+        kPrefGrade : @"off",
+        kPrefHDTextures : @YES,
         kPrefLanguage : @"auto",
         kPrefMute : @NO,
-        kPrefFPSCounter : @NO,
+
         kPrefScreenFill : @"fit",
         kPrefCustomViewport : @NO,
         kPrefPictureSize : @100.0,
         kPrefPosX : @0.0,
         kPrefPosY : @0.0,
+        kPrefFPSCounter : @NO,
+        kPrefMetalHUD : @NO,
+        kPrefAdvancedLogs : @NO,
+
+        kPrefButtonPrompts : @"auto",
+        kPrefAutoHideTouch : @YES,
         kPrefTouchVisible : @YES,
         kPrefTouchOpacity : @85.0,
-        kPrefSixaxisEnabled : @YES,
+        kPrefSixaxisMode : @"hybrid",
         kPrefSixaxisSensitivity : @100.0,
         kPrefSixaxisInvertX : @NO,
     }];
@@ -125,6 +161,7 @@ static void start_diagnostics(void)
 @property(nonatomic) UIView* launcherView;
 @property(nonatomic) UIImageView* heroIcon;
 @property(nonatomic) UILabel* dataStatusLabel;
+@property(nonatomic) UILabel* padStatusLabel;
 @property(nonatomic) UILabel* metalStatusLabel;
 @property(nonatomic) MetalSurface* surface;
 @property(nonatomic) UIButton* primaryButton;
@@ -132,14 +169,17 @@ static void start_diagnostics(void)
 @property(nonatomic) NSURL* gameELF;
 
 // Settings UI controls
+@property(nonatomic) UIButton* resPickerButton;
+@property(nonatomic) UIButton* upscalePickerButton;
 @property(nonatomic) UIButton* fpsPickerButton;
 @property(nonatomic) UISwitch* fxaaSwitch;
 @property(nonatomic) UISlider* sharpenSlider;
 @property(nonatomic) UILabel* sharpenValueLabel;
 @property(nonatomic) UIButton* anisoPickerButton;
+@property(nonatomic) UIButton* gradePickerButton;
+@property(nonatomic) UISwitch* hdTexturesSwitch;
 @property(nonatomic) UIButton* langPickerButton;
 @property(nonatomic) UISwitch* muteSwitch;
-@property(nonatomic) UISwitch* fpsCounterSwitch;
 
 @property(nonatomic) UIButton* fillPickerButton;
 @property(nonatomic) UISwitch* customViewportSwitch;
@@ -149,11 +189,16 @@ static void start_diagnostics(void)
 @property(nonatomic) UILabel* posXValueLabel;
 @property(nonatomic) UISlider* posYSlider;
 @property(nonatomic) UILabel* posYValueLabel;
+@property(nonatomic) UISwitch* fpsCounterSwitch;
+@property(nonatomic) UISwitch* metalHUDSwitch;
+@property(nonatomic) UISwitch* advancedLogsSwitch;
 
+@property(nonatomic) UIButton* promptPickerButton;
+@property(nonatomic) UISwitch* autoHideTouchSwitch;
 @property(nonatomic) UISwitch* touchVisibleSwitch;
 @property(nonatomic) UISlider* touchOpacitySlider;
 @property(nonatomic) UILabel* touchOpacityValueLabel;
-@property(nonatomic) UISwitch* sixaxisSwitch;
+@property(nonatomic) UIButton* sixaxisModeButton;
 @property(nonatomic) UISlider* sixaxisSensSlider;
 @property(nonatomic) UILabel* sixaxisSensValueLabel;
 @property(nonatomic) UISwitch* sixaxisInvertXSwitch;
@@ -162,9 +207,11 @@ static void start_diagnostics(void)
 @property(nonatomic) BOOL guestStarted;
 @property(nonatomic) BakuganTouchOverlay* touchOverlay;
 @property(nonatomic) BakuganSixaxisMotion* sixaxis;
+@property(nonatomic) BakuganControllerMonitor* controllerMonitor;
 @property(nonatomic) NSTimer* fpsTimer;
 @property(nonatomic) unsigned lastPresentFrames;
 @property(nonatomic) CFTimeInterval lastFPSTimestamp;
+@property(nonatomic) unsigned perfLogTicks;
 #endif
 @end
 
@@ -229,19 +276,19 @@ static void start_diagnostics(void)
     self.heroIcon.clipsToBounds = YES;
     self.heroIcon.layer.cornerRadius = 22;
     self.heroIcon.layer.borderWidth = 1.0;
-    self.heroIcon.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    self.heroIcon.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
     self.heroIcon.backgroundColor = [UIColor colorWithRed:0.10 green:0.12 blue:0.18 alpha:1.0];
     self.heroIcon.tintColor = [UIColor colorWithRed:0.88 green:0.24 blue:0.22 alpha:1.0];
     self.heroIcon.image = [UIImage systemImageNamed:@"flame.circle.fill"];
 
     UILabel* titleLabel = [UILabel new];
     titleLabel.text = @"Bakugan: Battle Brawlers";
-    titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightBold];
+    titleLabel.font = [UIFont systemFontOfSize:21 weight:UIFontWeightBold];
     titleLabel.textColor = UIColor.whiteColor;
     titleLabel.textAlignment = NSTextAlignmentCenter;
     titleLabel.numberOfLines = 2;
 
-    NSString* shortVer = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"0.1";
+    NSString* shortVer = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.0.0";
     NSString* buildNum = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"1";
     UILabel* versionLabel = [UILabel new];
     versionLabel.text = [NSString stringWithFormat:@"Versión %@ (%@)", shortVer, buildNum];
@@ -254,6 +301,13 @@ static void start_diagnostics(void)
     self.dataStatusLabel.textColor = [UIColor colorWithWhite:0.65 alpha:1.0];
     self.dataStatusLabel.textAlignment = NSTextAlignmentCenter;
     self.dataStatusLabel.numberOfLines = 2;
+
+    self.padStatusLabel = [UILabel new];
+    self.padStatusLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    self.padStatusLabel.textColor = [UIColor colorWithRed:0.42 green:0.78 blue:1.0 alpha:0.95];
+    self.padStatusLabel.textAlignment = NSTextAlignmentCenter;
+    self.padStatusLabel.numberOfLines = 2;
+    self.padStatusLabel.text = @"Control: táctil";
 
     self.primaryButton = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration* playCfg = [UIButtonConfiguration filledButtonConfiguration];
@@ -278,22 +332,29 @@ static void start_diagnostics(void)
     [self.primaryButton addTarget:self action:@selector(test_metal) forControlEvents:UIControlEventTouchUpInside];
 #endif
 
-    UIButton* shareLogBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [shareLogBtn setTitle:diagnostic_log_url ? @"Compartir log" : @"Log no disponible"
-                 forState:UIControlStateNormal];
+    UIButton* shareLogBtn = [self makeSmallHeroButton:@"Compartir log"
+                                                color:[UIColor colorWithRed:0.35 green:0.70 blue:1.0 alpha:1.0]
+                                               action:@selector(share_log:)];
     shareLogBtn.enabled = diagnostic_log_url != nil;
-    shareLogBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-    [shareLogBtn setTitleColor:[UIColor colorWithRed:0.35 green:0.70 blue:1.0 alpha:1.0]
-                      forState:UIControlStateNormal];
-    [shareLogBtn addTarget:self action:@selector(share_log:) forControlEvents:UIControlEventTouchUpInside];
 
-    self.secondaryProbeButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.secondaryProbeButton setTitle:@"Probar Metal" forState:UIControlStateNormal];
-    self.secondaryProbeButton.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
-    [self.secondaryProbeButton setTitleColor:[UIColor colorWithWhite:0.58 alpha:1.0]
-                                    forState:UIControlStateNormal];
-    [self.secondaryProbeButton addTarget:self action:@selector(test_metal)
-                        forControlEvents:UIControlEventTouchUpInside];
+    UIButton* clearLogBtn = [self makeSmallHeroButton:@"Limpiar log"
+                                                color:[UIColor colorWithWhite:0.60 alpha:1.0]
+                                               action:@selector(clear_log)];
+    clearLogBtn.enabled = diagnostic_log_url != nil;
+
+    UIButton* resetBtn = [self makeSmallHeroButton:@"Restablecer"
+                                             color:[UIColor colorWithWhite:0.60 alpha:1.0]
+                                            action:@selector(reset_preferences)];
+
+    UIStackView* utilityRow = [[UIStackView alloc] initWithArrangedSubviews:@[
+        clearLogBtn, resetBtn
+    ]];
+    utilityRow.axis = UILayoutConstraintAxisHorizontal;
+    utilityRow.spacing = 14;
+
+    self.secondaryProbeButton = [self makeSmallHeroButton:@"Probar Metal"
+                                                    color:[UIColor colorWithWhite:0.52 alpha:1.0]
+                                                   action:@selector(test_metal)];
 #ifndef BAKUGAN_HAS_GUEST
     self.secondaryProbeButton.hidden = YES;
 #endif
@@ -310,21 +371,23 @@ static void start_diagnostics(void)
         versionLabel,
         self.primaryButton,
         self.dataStatusLabel,
+        self.padStatusLabel,
         shareLogBtn,
+        utilityRow,
         self.secondaryProbeButton,
         self.metalStatusLabel,
     ]];
     heroStack.axis = UILayoutConstraintAxisVertical;
     heroStack.alignment = UIStackViewAlignmentCenter;
-    heroStack.spacing = 8;
-    [heroStack setCustomSpacing:14 afterView:versionLabel];
-    [heroStack setCustomSpacing:12 afterView:self.primaryButton];
+    heroStack.spacing = 6;
+    [heroStack setCustomSpacing:12 afterView:versionLabel];
+    [heroStack setCustomSpacing:10 afterView:self.primaryButton];
     heroStack.translatesAutoresizingMaskIntoConstraints = NO;
     [heroColumn addSubview:heroStack];
 
     [NSLayoutConstraint activateConstraints:@[
-        [self.heroIcon.widthAnchor constraintEqualToConstant:104],
-        [self.heroIcon.heightAnchor constraintEqualToConstant:104],
+        [self.heroIcon.widthAnchor constraintEqualToConstant:100],
+        [self.heroIcon.heightAnchor constraintEqualToConstant:100],
         [self.primaryButton.widthAnchor constraintGreaterThanOrEqualToConstant:168],
         [heroStack.centerYAnchor constraintEqualToAnchor:heroColumn.centerYAnchor],
         [heroStack.leadingAnchor constraintEqualToAnchor:heroColumn.leadingAnchor constant:16],
@@ -366,10 +429,64 @@ static void start_diagnostics(void)
 
     [self buildSettingsInStack:settingsStack];
     [self loadPreferencesIntoUI];
+    [self setupControllerMonitor];
     [self refresh_game_data:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh_game_data:)
         name:UIApplicationDidBecomeActiveNotification object:nil];
 }
+
+- (UIButton*)makeSmallHeroButton:(NSString*)title color:(UIColor*)color action:(SEL)action
+{
+    UIButton* btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [btn setTitle:title forState:UIControlStateNormal];
+    btn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    [btn setTitleColor:color forState:UIControlStateNormal];
+    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return btn;
+}
+
+- (void)setupControllerMonitor
+{
+#ifdef BAKUGAN_HAS_GUEST
+    __weak typeof(self) weakSelf = self;
+    BakuganControllerMonitor* mon = [BakuganControllerMonitor new];
+    mon.onChanged = ^(NSInteger count, NSString* name, int style) {
+        typeof(self) s = weakSelf;
+        if (!s)
+            return;
+        [s applyControllerStateCount:count name:name style:style];
+    };
+    self.controllerMonitor = mon;
+    [mon start];
+    [self applyControllerStateCount:mon.connectedCount name:mon.primaryName style:mon.detectedStyle];
+#endif
+}
+
+#ifdef BAKUGAN_HAS_GUEST
+- (void)applyControllerStateCount:(NSInteger)count name:(NSString*)name style:(int)style
+{
+    if (count > 0) {
+        NSString* sname = (style == 1) ? @"Xbox" : (style == 2) ? @"Nintendo" : @"PlayStation";
+        self.padStatusLabel.text = [NSString stringWithFormat:@"Mando: %@ (%@)",
+            name.length ? name : @"Conectado", sname];
+        self.padStatusLabel.textColor = [UIColor colorWithRed:0.35 green:0.88 blue:0.56 alpha:0.95];
+    } else {
+        self.padStatusLabel.text = @"Control: táctil";
+        self.padStatusLabel.textColor = [UIColor colorWithRed:0.42 green:0.78 blue:1.0 alpha:0.95];
+    }
+
+    if (self.guestStarted) {
+        NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
+        if (self.touchOverlay) {
+            const BOOL autoHide = [d boolForKey:kPrefAutoHideTouch];
+            self.touchOverlay.autoHiddenByController = (autoHide && count > 0);
+        }
+        if ([[d stringForKey:kPrefButtonPrompts] isEqualToString:@"auto"]) {
+            bakugan_ios_set_button_prompts(count > 0 ? style : BAKUGAN_PROMPT_PLAYSTATION);
+        }
+    }
+}
+#endif
 
 - (UIView*)sectionHeader:(NSString*)title
 {
@@ -555,6 +672,8 @@ static void start_diagnostics(void)
     // 1. Juego y Gráficos
     [stack addArrangedSubview:[self sectionHeader:@"Juego y Gráficos"]];
 
+    self.resPickerButton = [self makeMenuButton];
+    self.upscalePickerButton = [self makeMenuButton];
     self.fpsPickerButton = [self makeMenuButton];
     self.fxaaSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
     UISlider* shSl = nil;
@@ -565,22 +684,26 @@ static void start_diagnostics(void)
     self.sharpenValueLabel = shVal;
 
     self.anisoPickerButton = [self makeMenuButton];
+    self.gradePickerButton = [self makeMenuButton];
+    self.hdTexturesSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
     self.langPickerButton = [self makeMenuButton];
     self.muteSwitch = [self makeSwitchWithAction:@selector(onMuteSwitchChanged)];
-    self.fpsCounterSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
 
     [stack addArrangedSubview:[self cardWithRows:@[
+        [self rowWithTitle:@"Resolución interna" rightView:self.resPickerButton],
+        [self rowWithTitle:@"Reescalado" rightView:self.upscalePickerButton],
         [self rowWithTitle:@"Límite de FPS" rightView:self.fpsPickerButton],
         [self rowWithTitle:@"Suavizado (FXAA)" rightView:self.fxaaSwitch],
         shRow,
         [self rowWithTitle:@"Filtrado anisotrópico" rightView:self.anisoPickerButton],
+        [self rowWithTitle:@"Perfil de color" rightView:self.gradePickerButton],
+        [self rowWithTitle:@"Texturas HD" rightView:self.hdTexturesSwitch],
         [self rowWithTitle:@"Idioma del juego" rightView:self.langPickerButton],
         [self rowWithTitle:@"Silenciar sonido" rightView:self.muteSwitch],
-        [self rowWithTitle:@"Contador de FPS" rightView:self.fpsCounterSwitch],
     ]]];
 
-    // 2. Pantalla
-    [stack addArrangedSubview:[self sectionHeader:@"Pantalla"]];
+    // 2. Pantalla y Rendimiento
+    [stack addArrangedSubview:[self sectionHeader:@"Pantalla y Rendimiento"]];
     self.fillPickerButton = [self makeMenuButton];
     self.customViewportSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
     UISlider *szSl = nil, *pxSl = nil, *pySl = nil;
@@ -594,6 +717,9 @@ static void start_diagnostics(void)
     self.sizeSlider = szSl; self.sizeValueLabel = szVal;
     self.posXSlider = pxSl; self.posXValueLabel = pxVal;
     self.posYSlider = pySl; self.posYValueLabel = pyVal;
+    self.fpsCounterSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
+    self.metalHUDSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
+    self.advancedLogsSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
 
     [stack addArrangedSubview:[self cardWithRows:@[
         [self rowWithTitle:@"Ajuste de pantalla" rightView:self.fillPickerButton],
@@ -601,16 +727,21 @@ static void start_diagnostics(void)
         szRow,
         pxRow,
         pyRow,
+        [self rowWithTitle:@"Contador de FPS" rightView:self.fpsCounterSwitch],
+        [self rowWithTitle:@"HUD de rendimiento Metal" rightView:self.metalHUDSwitch],
+        [self rowWithTitle:@"Logs avanzados" rightView:self.advancedLogsSwitch],
     ]]];
 
     // 3. Controles y SIXAXIS
     [stack addArrangedSubview:[self sectionHeader:@"Controles y SIXAXIS"]];
+    self.promptPickerButton = [self makeMenuButton];
+    self.autoHideTouchSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
     self.touchVisibleSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
     UISlider *opSl = nil, *sxSl = nil;
     UILabel *opVal = nil, *sxVal = nil;
     UIView* opRow = [self sliderRowWithTitle:@"Opacidad táctil" min:25 max:100
                                    outSlider:&opSl outValue:&opVal action:@selector(onSettingChanged)];
-    self.sixaxisSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
+    self.sixaxisModeButton = [self makeMenuButton];
     UIView* sxRow = [self sliderRowWithTitle:@"Sensibilidad SIXAXIS" min:50 max:200
                                    outSlider:&sxSl outValue:&sxVal action:@selector(onSettingChanged)];
     self.sixaxisInvertXSwitch = [self makeSwitchWithAction:@selector(onSettingChanged)];
@@ -618,18 +749,20 @@ static void start_diagnostics(void)
     self.sixaxisSensSlider = sxSl; self.sixaxisSensValueLabel = sxVal;
 
     [stack addArrangedSubview:[self cardWithRows:@[
+        [self rowWithTitle:@"Iconos de botones" rightView:self.promptPickerButton],
+        [self rowWithTitle:@"Ocultar táctil con mando" rightView:self.autoHideTouchSwitch],
         [self rowWithTitle:@"Controles táctiles" rightView:self.touchVisibleSwitch],
         opRow,
-        [self rowWithTitle:@"Giroscopio SIXAXIS" rightView:self.sixaxisSwitch],
+        [self rowWithTitle:@"Modo SIXAXIS" rightView:self.sixaxisModeButton],
         sxRow,
         [self rowWithTitle:@"Invertir eje X (SIXAXIS)" rightView:self.sixaxisInvertXSwitch],
     ]]];
 
     UILabel* footnote = [UILabel new];
     footnote.text =
-        @"FXAA y nitidez CAS se aplican en Metal sobre la resolución interna de 720p. "
-        @"Vista personalizada ajusta tamaño y encuadre manteniendo los controles táctiles fijos. "
-        @"SIXAXIS calibra automáticamente la postura inicial al arrancar; pulsa ⚙ arriba para recalibrar.";
+        @"Para Texturas HD copia la carpeta hd_textures en Archivos → Bakugan Metal. "
+        @"Para iconos Xbox/Nintendo copia button_prompts en esa misma carpeta raíz. "
+        @"Pulsa ⚙ durante la partida para recalibrar SIXAXIS o alternar opciones rápidas.";
     footnote.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
     footnote.textColor = [UIColor colorWithWhite:0.46 alpha:1.0];
     footnote.numberOfLines = 0;
@@ -650,6 +783,26 @@ static void start_diagnostics(void)
     NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
     __weak typeof(self) weakSelf = self;
 
+    [self configureMenuButton:self.resPickerButton
+                      options:@[
+        @[@"720p", @"720p (1x)"],
+        @[@"1080p", @"1080p (1.5x)"],
+        @[@"1440p", @"1440p (2x)"],
+    ]
+                 currentValue:[d stringForKey:kPrefRenderResolution]
+                       onPick:^(NSString* val) {
+        [NSUserDefaults.standardUserDefaults setObject:val forKey:kPrefRenderResolution];
+        [weakSelf loadPreferencesIntoUI];
+    }];
+
+    [self configureMenuButton:self.upscalePickerButton
+                      options:@[@[@"metalfx", @"MetalFX"], @[@"off", @"Desactivado"]]
+                 currentValue:[d stringForKey:kPrefUpscale]
+                       onPick:^(NSString* val) {
+        [NSUserDefaults.standardUserDefaults setObject:val forKey:kPrefUpscale];
+        [weakSelf loadPreferencesIntoUI];
+    }];
+
     [self configureMenuButton:self.fpsPickerButton
                       options:@[@[@"30", @"30 fps"], @[@"60", @"60 fps"], @[@"0", @"Sin límite"]]
                  currentValue:[d stringForKey:kPrefFPSCap]
@@ -664,6 +817,14 @@ static void start_diagnostics(void)
                  currentValue:anisoStr
                        onPick:^(NSString* val) {
         [NSUserDefaults.standardUserDefaults setInteger:val.integerValue forKey:kPrefAniso];
+        [weakSelf loadPreferencesIntoUI];
+    }];
+
+    [self configureMenuButton:self.gradePickerButton
+                      options:@[@[@"off", @"Original"], @[@"vivid", @"Vívido"], @[@"anime", @"Anime"]]
+                 currentValue:[d stringForKey:kPrefGrade]
+                       onPick:^(NSString* val) {
+        [NSUserDefaults.standardUserDefaults setObject:val forKey:kPrefGrade];
         [weakSelf loadPreferencesIntoUI];
     }];
 
@@ -691,17 +852,47 @@ static void start_diagnostics(void)
         [weakSelf loadPreferencesIntoUI];
     }];
 
+    [self configureMenuButton:self.promptPickerButton
+                      options:@[
+        @[@"auto", @"Automático"],
+        @[@"playstation", @"PlayStation"],
+        @[@"xbox", @"Xbox"],
+        @[@"nintendo", @"Nintendo"],
+    ]
+                 currentValue:[d stringForKey:kPrefButtonPrompts]
+                       onPick:^(NSString* val) {
+        [NSUserDefaults.standardUserDefaults setObject:val forKey:kPrefButtonPrompts];
+        [weakSelf loadPreferencesIntoUI];
+    }];
+
+    [self configureMenuButton:self.sixaxisModeButton
+                      options:@[
+        @[@"hybrid", @"Híbrido (Gyro + R3)"],
+        @[@"sensors", @"Solo giroscopio"],
+        @[@"rstick", @"Solo stick derecho"],
+    ]
+                 currentValue:[d stringForKey:kPrefSixaxisMode]
+                       onPick:^(NSString* val) {
+        [NSUserDefaults.standardUserDefaults setObject:val forKey:kPrefSixaxisMode];
+        [weakSelf loadPreferencesIntoUI];
+    }];
+
     self.fxaaSwitch.on = [d boolForKey:kPrefFXAA];
     self.sharpenSlider.value = (float)[d doubleForKey:kPrefSharpen];
+    self.hdTexturesSwitch.on = [d boolForKey:kPrefHDTextures];
     self.muteSwitch.on = [d boolForKey:kPrefMute];
-    self.fpsCounterSwitch.on = [d boolForKey:kPrefFPSCounter];
+
     self.customViewportSwitch.on = [d boolForKey:kPrefCustomViewport];
     self.sizeSlider.value = (float)[d doubleForKey:kPrefPictureSize];
     self.posXSlider.value = (float)[d doubleForKey:kPrefPosX];
     self.posYSlider.value = (float)[d doubleForKey:kPrefPosY];
+    self.fpsCounterSwitch.on = [d boolForKey:kPrefFPSCounter];
+    self.metalHUDSwitch.on = [d boolForKey:kPrefMetalHUD];
+    self.advancedLogsSwitch.on = [d boolForKey:kPrefAdvancedLogs];
+
+    self.autoHideTouchSwitch.on = [d boolForKey:kPrefAutoHideTouch];
     self.touchVisibleSwitch.on = [d boolForKey:kPrefTouchVisible];
     self.touchOpacitySlider.value = (float)[d doubleForKey:kPrefTouchOpacity];
-    self.sixaxisSwitch.on = [d boolForKey:kPrefSixaxisEnabled];
     self.sixaxisSensSlider.value = (float)[d doubleForKey:kPrefSixaxisSensitivity];
     self.sixaxisInvertXSwitch.on = [d boolForKey:kPrefSixaxisInvertX];
 
@@ -710,6 +901,7 @@ static void start_diagnostics(void)
 
 - (void)syncValueLabels
 {
+    NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
     const long sharp = lroundf(self.sharpenSlider.value);
     const long size = lroundf(self.sizeSlider.value);
     const long px = lroundf(self.posXSlider.value);
@@ -732,10 +924,11 @@ static void start_diagnostics(void)
     self.posXSlider.alpha = customOn ? 1.0 : 0.4;
     self.posYSlider.alpha = customOn ? 1.0 : 0.4;
 
-    const BOOL gyroOn = self.sixaxisSwitch.on;
-    self.sixaxisSensSlider.enabled = gyroOn;
-    self.sixaxisInvertXSwitch.enabled = gyroOn;
-    self.sixaxisSensSlider.alpha = gyroOn ? 1.0 : 0.4;
+    NSString* smode = [d stringForKey:kPrefSixaxisMode] ?: @"hybrid";
+    const BOOL usesGyro = ![smode isEqualToString:@"rstick"];
+    self.sixaxisSensSlider.enabled = usesGyro;
+    self.sixaxisInvertXSwitch.enabled = usesGyro;
+    self.sixaxisSensSlider.alpha = usesGyro ? 1.0 : 0.4;
 }
 
 - (void)onSettingChanged
@@ -743,14 +936,17 @@ static void start_diagnostics(void)
     NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
     [d setBool:self.fxaaSwitch.on forKey:kPrefFXAA];
     [d setDouble:round(self.sharpenSlider.value) forKey:kPrefSharpen];
-    [d setBool:self.fpsCounterSwitch.on forKey:kPrefFPSCounter];
+    [d setBool:self.hdTexturesSwitch.on forKey:kPrefHDTextures];
     [d setBool:self.customViewportSwitch.on forKey:kPrefCustomViewport];
     [d setDouble:round(self.sizeSlider.value) forKey:kPrefPictureSize];
     [d setDouble:round(self.posXSlider.value) forKey:kPrefPosX];
     [d setDouble:round(self.posYSlider.value) forKey:kPrefPosY];
+    [d setBool:self.fpsCounterSwitch.on forKey:kPrefFPSCounter];
+    [d setBool:self.metalHUDSwitch.on forKey:kPrefMetalHUD];
+    [d setBool:self.advancedLogsSwitch.on forKey:kPrefAdvancedLogs];
+    [d setBool:self.autoHideTouchSwitch.on forKey:kPrefAutoHideTouch];
     [d setBool:self.touchVisibleSwitch.on forKey:kPrefTouchVisible];
     [d setDouble:round(self.touchOpacitySlider.value) forKey:kPrefTouchOpacity];
-    [d setBool:self.sixaxisSwitch.on forKey:kPrefSixaxisEnabled];
     [d setDouble:round(self.sixaxisSensSlider.value) forKey:kPrefSixaxisSensitivity];
     [d setBool:self.sixaxisInvertXSwitch.on forKey:kPrefSixaxisInvertX];
     [self syncValueLabels];
@@ -766,9 +962,46 @@ static void start_diagnostics(void)
 #endif
 }
 
+- (void)clear_log
+{
+    if (!diagnostic_log_url)
+        return;
+    FILE* f = fopen(diagnostic_log_url.fileSystemRepresentation, "w");
+    if (f) {
+        fclose(f);
+        fprintf(stderr, "[launcher] Log reiniciado manualmente\n");
+        self.metalStatusLabel.text = @"Log limpio.";
+    }
+}
+
+- (void)reset_preferences
+{
+    NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
+    for (NSString* key in all_preference_keys())
+        [d removeObjectForKey:key];
+    register_default_preferences();
+    [self loadPreferencesIntoUI];
+#ifdef BAKUGAN_HAS_GUEST
+    bakugan_ios_set_mute(0);
+    bakugan_ios_sync_movie_mute(0);
+#endif
+    self.metalStatusLabel.text = @"Ajustes restablecidos.";
+}
+
+static NSUInteger count_files_with_prefix(NSURL* dir)
+{
+    if (!dir)
+        return 0;
+    NSArray<NSURL*>* items = [NSFileManager.defaultManager
+        contentsOfDirectoryAtURL:dir includingPropertiesForKeys:nil
+                         options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
+    return items.count;
+}
+
 - (void)refresh_game_data:(NSNotification*)notification
 {
 #ifdef BAKUGAN_HAS_GUEST
+    [self.controllerMonitor refresh];
     if (self.guestStarted)
         return;
 #endif
@@ -787,14 +1020,18 @@ static void start_diagnostics(void)
                                     attributes:nil error:&directory_error]) {
         fprintf(stderr, "[data] Documents/game unavailable: %s\n",
                 directory_error.description.UTF8String ?: "unknown error");
-        self.dataStatusLabel.text = @"No se pudo abrir la carpeta game de Bakugan Metal.";
+        self.dataStatusLabel.text = @"No se pudo abrir la carpeta game.";
         return;
     }
+
     NSURL* title = [game URLByAppendingPathComponent:@"PS3_GAME" isDirectory:YES];
     NSURL* icon = [title URLByAppendingPathComponent:@"ICON0.PNG" isDirectory:NO];
+    UIImage* bundleIcon = [UIImage imageNamed:@"AppIcon.png"] ?: [UIImage imageNamed:@"AppIcon60x60@3x.png"];
     UIImage* discIcon = [UIImage imageWithContentsOfFile:icon.path];
     if (discIcon) {
         self.heroIcon.image = discIcon;
+    } else if (bundleIcon) {
+        self.heroIcon.image = bundleIcon;
     } else {
         self.heroIcon.image = [UIImage systemImageNamed:@"flame.circle.fill"];
     }
@@ -811,12 +1048,26 @@ static void start_diagnostics(void)
         self.dataStatusLabel.text = @"Copia PS3_GAME en Archivos → Bakugan Metal → game.";
         return;
     }
+
+    NSUInteger hdCount = count_files_with_prefix([documents URLByAppendingPathComponent:@"hd_textures"]);
+    if (!hdCount)
+        hdCount = count_files_with_prefix([documents URLByAppendingPathComponent:@"mods/hd_textures"]);
+    NSUInteger promptCount = count_files_with_prefix([documents URLByAppendingPathComponent:@"button_prompts/xbox"]) +
+                             count_files_with_prefix([documents URLByAppendingPathComponent:@"button_prompts/nintendo"]);
+
     NSNumber* elf_size = nil;
     [elf getResourceValue:&elf_size forKey:NSURLFileSizeKey error:NULL];
-    fprintf(stderr, "[data] ELF readable, size=%s bytes\n", elf_size.stringValue.UTF8String ?: "unknown");
+    fprintf(stderr, "[data] ELF readable (%s bytes) hd=%lu prompts=%lu\n",
+            elf_size.stringValue.UTF8String ?: "unknown",
+            (unsigned long)hdCount, (unsigned long)promptCount);
     self.gameELF = elf;
 #ifdef BAKUGAN_HAS_GUEST
-    self.dataStatusLabel.text = @"Datos listos para jugar.";
+    if (hdCount || promptCount) {
+        self.dataStatusLabel.text = [NSString stringWithFormat:@"Listo · HD: %lu · Iconos: %lu",
+            (unsigned long)hdCount, (unsigned long)promptCount];
+    } else {
+        self.dataStatusLabel.text = @"Datos listos para jugar.";
+    }
     self.primaryButton.enabled = YES;
 #else
     self.dataStatusLabel.text = @"Datos detectados. Ejecuta la prueba Metal.";
@@ -909,6 +1160,12 @@ static void start_diagnostics(void)
         const CGFloat cy = CGRectGetMidY(container);
         self.surface.frame = CGRectMake(cx - w * 0.5, cy - h * 0.5, w, h);
     }
+
+    UIScreen* screen = self.view.window.windowScene.screen ?: UIScreen.mainScreen;
+    const CGFloat scale = screen ? screen.nativeScale : 2.0;
+    const uint32_t pxW = (uint32_t)lround(self.surface.bounds.size.width * scale);
+    const uint32_t pxH = (uint32_t)lround(self.surface.bounds.size.height * scale);
+    bakugan_metal_set_output_pixels(pxW, pxH);
 }
 
 static BOOL matches_pal_elf(NSURL* elf)
@@ -941,9 +1198,36 @@ static NSString* resolved_language_code(NSString* pref)
     return @"en";
 }
 
+static int resolve_prompt_style_code(NSString* pref, int detected, NSInteger count)
+{
+    if ([pref isEqualToString:@"xbox"])
+        return BAKUGAN_PROMPT_XBOX;
+    if ([pref isEqualToString:@"nintendo"])
+        return BAKUGAN_PROMPT_NINTENDO;
+    if ([pref isEqualToString:@"playstation"])
+        return BAKUGAN_PROMPT_PLAYSTATION;
+    return count > 0 ? detected : BAKUGAN_PROMPT_PLAYSTATION;
+}
+
+static int sixaxis_mode_code(NSString* pref)
+{
+    if ([pref isEqualToString:@"sensors"])
+        return 1;
+    if ([pref isEqualToString:@"rstick"])
+        return 2;
+    return 0;
+}
+
 - (void)applyRuntimeEnvironment
 {
     NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
+
+    NSString* res = [d stringForKey:kPrefRenderResolution] ?: @"1080p";
+    setenv("PS3_RENDER_RESOLUTION", res.UTF8String, 1);
+
+    NSString* upscale = [d stringForKey:kPrefUpscale] ?: @"metalfx";
+    setenv("PS3_UPSCALE", upscale.UTF8String, 1);
+
     NSString* fpsCap = [d stringForKey:kPrefFPSCap] ?: @"30";
     setenv("PS3_FPS_CAP", fpsCap.UTF8String, 1);
 
@@ -959,6 +1243,12 @@ static NSString* resolved_language_code(NSString* pref)
     snprintf(anisoBuf, sizeof anisoBuf, "%ld", aniso);
     setenv("PS3_ANISO", anisoBuf, 1);
 
+    NSString* grade = [d stringForKey:kPrefGrade] ?: @"off";
+    setenv("PS3_GRADE", grade.UTF8String, 1);
+
+    const BOOL hdOn = [d boolForKey:kPrefHDTextures];
+    setenv("PS3_HD_TEX", hdOn ? "1" : "0", 1);
+
     NSString* lang = resolved_language_code([d stringForKey:kPrefLanguage]);
     setenv("PS3_LANG", lang.UTF8String, 1);
 
@@ -969,9 +1259,36 @@ static NSString* resolved_language_code(NSString* pref)
         unsetenv("PS3_MUTE");
     bakugan_ios_set_mute(muted ? 1 : 0);
 
-    fprintf(stderr, "[settings] fps=%s aa=%s sharpen=%s aniso=%s lang=%s mute=%d\n",
-            fpsCap.UTF8String, [d boolForKey:kPrefFXAA] ? "fxaa" : "off",
-            sharpBuf, anisoBuf, lang.UTF8String, muted ? 1 : 0);
+    NSString* promptPref = [d stringForKey:kPrefButtonPrompts] ?: @"auto";
+    const int pstyle = resolve_prompt_style_code(
+        promptPref, self.controllerMonitor.detectedStyle, self.controllerMonitor.connectedCount);
+    NSURL* docs = [NSFileManager.defaultManager URLForDirectory:NSDocumentDirectory
+        inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
+    bakugan_ios_tex_override_init(docs ? docs.fileSystemRepresentation : NULL, hdOn ? 1 : 0, pstyle);
+
+    fprintf(stderr,
+            "[settings] res=%s upscale=%s fps=%s aa=%s sharpen=%s aniso=%s grade=%s hd=%d lang=%s mute=%d prompts=%s\n",
+            res.UTF8String, upscale.UTF8String, fpsCap.UTF8String,
+            [d boolForKey:kPrefFXAA] ? "fxaa" : "off",
+            sharpBuf, anisoBuf, grade.UTF8String, hdOn ? 1 : 0,
+            lang.UTF8String, muted ? 1 : 0, promptPref.UTF8String);
+
+    if ([d boolForKey:kPrefAdvancedLogs]) {
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        BOOL mfxSupported = NO;
+        if (@available(iOS 16.0, *))
+            mfxSupported = dev && [MTLFXSpatialScalerDescriptor supportsDevice:dev];
+        UIScreen* screen = self.view.window.windowScene.screen ?: UIScreen.mainScreen;
+        unsigned hdf = 0, xf = 0, nf = 0, hdh = 0, ph = 0;
+        bakugan_ios_tex_override_stats(&hdf, &xf, &nf, &hdh, &ph);
+        fprintf(stderr,
+                "[DIAG] gpu='%s' screen=%.0fx%.0f@%.1fx metalfx=%d hd_files=%u prompt_packs=(xbox=%u,switch=%u) pad=%ld('%s')\n",
+                dev ? dev.name.UTF8String : "none",
+                screen.bounds.size.width, screen.bounds.size.height, screen.nativeScale,
+                mfxSupported ? 1 : 0, hdf, xf, nf,
+                (long)self.controllerMonitor.connectedCount,
+                self.controllerMonitor.primaryName.UTF8String ?: "none");
+    }
 }
 
 - (BOOL)isLandscapeLeftOrientation
@@ -990,8 +1307,12 @@ static NSString* resolved_language_code(NSString* pref)
     [coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
         (void)ctx;
         typeof(self) s = weakSelf;
-        if (s && s.sixaxis)
+        if (!s)
+            return;
+        if (s.sixaxis)
             s.sixaxis.landscapeLeft = [s isLandscapeLeftOrientation];
+        if (s.guestStarted)
+            [s updateGameSurfaceFrame];
     }];
 }
 
@@ -1010,16 +1331,42 @@ static NSString* resolved_language_code(NSString* pref)
         [weakSelf.sixaxis recalibrate];
     }]];
 
-    const BOOL gyroOn = self.sixaxis.enabled;
-    [menu addAction:[UIAlertAction actionWithTitle:gyroOn ? @"Giroscopio SIXAXIS: Activado" : @"Giroscopio SIXAXIS: Desactivado"
+    NSString* curSixaxis = [d stringForKey:kPrefSixaxisMode] ?: @"hybrid";
+    NSString* curSixaxisTitle = [curSixaxis isEqualToString:@"sensors"] ? @"Modo SIXAXIS: Solo giroscopio"
+                              : [curSixaxis isEqualToString:@"rstick"]  ? @"Modo SIXAXIS: Solo stick derecho"
+                                                                        : @"Modo SIXAXIS: Híbrido";
+    [menu addAction:[UIAlertAction actionWithTitle:curSixaxisTitle
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
         (void)action;
-        const BOOL next = !weakSelf.sixaxis.enabled;
-        weakSelf.sixaxis.enabled = next;
-        [d setBool:next forKey:kPrefSixaxisEnabled];
-        weakSelf.sixaxisSwitch.on = next;
-        [weakSelf syncValueLabels];
+        NSString* now = [d stringForKey:kPrefSixaxisMode] ?: @"hybrid";
+        NSString* next = [now isEqualToString:@"hybrid"]  ? @"sensors"
+                       : [now isEqualToString:@"sensors"] ? @"rstick" : @"hybrid";
+        [d setObject:next forKey:kPrefSixaxisMode];
+        const int mcode = sixaxis_mode_code(next);
+        bakugan_ios_set_sixaxis_mode(mcode);
+        weakSelf.sixaxis.enabled = (mcode != 2);
+        [weakSelf loadPreferencesIntoUI];
+    }]];
+
+    NSString* curPrompt = [d stringForKey:kPrefButtonPrompts] ?: @"auto";
+    NSString* curPromptTitle = [NSString stringWithFormat:@"Iconos: %@",
+        [curPrompt isEqualToString:@"xbox"] ? @"Xbox" :
+        [curPrompt isEqualToString:@"nintendo"] ? @"Nintendo" :
+        [curPrompt isEqualToString:@"playstation"] ? @"PlayStation" : @"Automático"];
+    [menu addAction:[UIAlertAction actionWithTitle:curPromptTitle
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction* action) {
+        (void)action;
+        NSString* now = [d stringForKey:kPrefButtonPrompts] ?: @"auto";
+        NSString* next = [now isEqualToString:@"auto"]        ? @"playstation"
+                       : [now isEqualToString:@"playstation"] ? @"xbox"
+                       : [now isEqualToString:@"xbox"]        ? @"nintendo" : @"auto";
+        [d setObject:next forKey:kPrefButtonPrompts];
+        const int ps = resolve_prompt_style_code(
+            next, weakSelf.controllerMonitor.detectedStyle, weakSelf.controllerMonitor.connectedCount);
+        bakugan_ios_set_button_prompts(ps);
+        [weakSelf loadPreferencesIntoUI];
     }]];
 
     const BOOL touchOn = self.touchOverlay.controlsVisible;
@@ -1075,10 +1422,12 @@ static NSString* resolved_language_code(NSString* pref)
 {
     [self.fpsTimer invalidate];
     self.fpsTimer = nil;
-    if (self.touchOverlay.fpsHidden)
+    const BOOL advLogs = [NSUserDefaults.standardUserDefaults boolForKey:kPrefAdvancedLogs];
+    if (self.touchOverlay.fpsHidden && !advLogs)
         return;
     self.lastPresentFrames = bakugan_ios_present_frame_count();
     self.lastFPSTimestamp = CACurrentMediaTime();
+    self.perfLogTicks = 0;
     __weak typeof(self) weakSelf = self;
     self.fpsTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer* t) {
         (void)t;
@@ -1090,9 +1439,20 @@ static NSString* resolved_language_code(NSString* pref)
         const unsigned cur = bakugan_ios_present_frame_count();
         if (dt >= 0.1) {
             const double fps = (double)(cur - s.lastPresentFrames) / dt;
-            [s.touchOverlay updateFPS:fps];
+            if (!s.touchOverlay.fpsHidden)
+                [s.touchOverlay updateFPS:fps];
             s.lastPresentFrames = cur;
             s.lastFPSTimestamp = now;
+        }
+        s.perfLogTicks++;
+        if (advLogs && (s.perfLogTicks % 10u) == 0u) {
+            double avg = 0, p95 = 0, mx = 0;
+            const double pfps = bakugan_ios_perf_sample(&avg, &p95, &mx);
+            unsigned hdf = 0, xf = 0, nf = 0, hdh = 0, ph = 0;
+            bakugan_ios_tex_override_stats(&hdf, &xf, &nf, &hdh, &ph);
+            fprintf(stderr,
+                    "[PERF] gpu='%s' fps=%.1f avg=%.2fms p95=%.2fms max=%.2fms hd_hits=%u prompt_hits=%u\n",
+                    bakugan_ios_gpu_name(), pfps, avg, p95, mx, hdh, ph);
         }
     }];
 }
@@ -1123,9 +1483,17 @@ static NSString* resolved_language_code(NSString* pref)
     [self setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
 
     NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
+    CAMetalLayer* layer = (CAMetalLayer*)self.surface.layer;
+    if ([d boolForKey:kPrefMetalHUD])
+        layer.developerHUDProperties = @{@"mode" : @"default"};
+    else
+        layer.developerHUDProperties = @{@"mode" : @"disabled"};
+
     BakuganTouchOverlay* overlay = [[BakuganTouchOverlay alloc] initWithFrame:self.view.bounds];
     overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     overlay.controlsVisible = [d boolForKey:kPrefTouchVisible];
+    overlay.autoHiddenByController = ([d boolForKey:kPrefAutoHideTouch] &&
+                                      self.controllerMonitor.connectedCount > 0);
     overlay.controlsOpacity = MAX(0.25, MIN(1.0, [d doubleForKey:kPrefTouchOpacity] / 100.0));
     overlay.fpsHidden = ![d boolForKey:kPrefFPSCounter];
     __weak typeof(self) weakSelf = self;
@@ -1135,8 +1503,10 @@ static NSString* resolved_language_code(NSString* pref)
     [self.view addSubview:overlay];
     self.touchOverlay = overlay;
 
+    const int smode = sixaxis_mode_code([d stringForKey:kPrefSixaxisMode]);
+    bakugan_ios_set_sixaxis_mode(smode);
     BakuganSixaxisMotion* sixaxis = [BakuganSixaxisMotion new];
-    sixaxis.enabled = [d boolForKey:kPrefSixaxisEnabled];
+    sixaxis.enabled = (smode != 2);
     sixaxis.sensitivity = (float)MAX(0.5, MIN(2.0, [d doubleForKey:kPrefSixaxisSensitivity] / 100.0));
     sixaxis.invertX = [d boolForKey:kPrefSixaxisInvertX];
     sixaxis.landscapeLeft = [self isLandscapeLeftOrientation];
@@ -1146,7 +1516,6 @@ static NSString* resolved_language_code(NSString* pref)
     [self updateGameSurfaceFrame];
     [self startFPSTimerIfNeeded];
 
-    CAMetalLayer* layer = (CAMetalLayer*)self.surface.layer;
     AVPlayerLayer* movie_layer = [AVPlayerLayer layer];
     movie_layer.frame = self.surface.bounds;
     movie_layer.videoGravity = AVLayerVideoGravityResizeAspect;
