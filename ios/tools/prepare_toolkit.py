@@ -139,6 +139,20 @@ extern kern_return_t mach_vm_region(vm_map_read_t, mach_vm_address_t*, mach_vm_s
 pad = root / "libs/input/cellPad.c"
 replace(
     pad,
+    "    PadHostState* hs = &local_state;",
+    """#if TARGET_OS_IPHONE
+    // The virtual first pad remains connected without an SDL controller. Its
+    // initial and disconnected state must represent centered analog sticks.
+    if (port_no == 0 && !external_valid && !local_state.connected) {
+        local_state = (PadHostState){
+            .analog_lx = 128, .analog_ly = 128, .analog_rx = 128, .analog_ry = 128,
+        };
+    }
+#endif
+    PadHostState* hs = &local_state;""",
+)
+replace(
+    pad,
     '#include "ps3emu/log_first.h"\n',
     """#include "ps3emu/log_first.h"
 #include <TargetConditionals.h>
@@ -171,13 +185,92 @@ replace(
         data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)(touch >> 8);
         static atomic_uint last_touch;
         if (atomic_exchange_explicit(&last_touch, touch, memory_order_relaxed) != touch)
-            fprintf(stderr, "[touch] cellPad port=0 buttons=%04x\\n", touch);
+            fprintf(stderr, "[touch] cellPad port=0 buttons=%04x sticks=%u,%u/%u,%u\\n",
+                    touch, hs->analog_lx, hs->analog_ly, hs->analog_rx, hs->analog_ry);
     }
 #endif
     /* PAD_REPLAY: a recorded playthrough overrides the host pad. Applied here,""",
 )
 
 engine = root / "libs/video/rsx_draw_engine.c"
+fp = root / "libs/video/rsx_fp_decompiler.c"
+replace(
+    fp,
+    """int rsx_fp_apply_alpha_test_buffered(
+    char* hlsl, u32 out_size, u32 func)""",
+    """int rsx_fp_apply_alpha_test_buffered_format(
+    char* hlsl, u32 out_size, u32 func, int unorm8)""",
+)
+replace(
+    fp,
+    "static void fp_alpha_pass_expr(u32 cmp, const char* alpha, char* out, u32 out_size)",
+    "static void fp_alpha_pass_expr(u32 cmp, const char* result, char* out, u32 out_size)",
+)
+replace(
+    fp,
+    'snprintf(out, out_size, "%s.a %s _rsx_alpha_ref", alpha, op[cmp]);',
+    'snprintf(out, out_size, "%s %s _rsx_alpha_ref", result, op[cmp]);',
+)
+replace(
+    fp,
+    """    char pass[96];
+    fp_alpha_pass_expr(cmp, mrt ? "_rsx_out.t0" : "_rsx_out", pass, sizeof(pass));
+    char suffix[512];
+    const int n = snprintf(suffix, sizeof(suffix),""",
+    """    char pass[96];
+    fp_alpha_pass_expr(cmp, mrt ? "_rsx_out.t0.a" : "_rsx_out.a", pass, sizeof(pass));
+    char suffix[512];
+    const int n = snprintf(suffix, sizeof(suffix),""",
+)
+replace(
+    fp,
+    """    char pass[96];
+    fp_alpha_pass_expr(cmp, mrt ? "_rsx_out.t0" : "_rsx_out", pass, sizeof(pass));
+    char suffix[512];
+    const int n = snprintf(
+        suffix, sizeof(suffix),
+        "    %s _rsx_out = %s;\\n"
+        "    const float _rsx_alpha_ref = fp_alpha.x;\\n" """.rstrip(),
+    """    const char* alpha = mrt ? "_rsx_out.t0.a" : "_rsx_out.a";
+    char result[80], pass[120];
+    // Match the normalized color ROP while retaining the alpha used for blending.
+    if (unorm8) {
+        snprintf(result, sizeof result, "(floor(saturate(%s) * 255.0 + 0.5) / 255.0)", alpha);
+        alpha = result;
+    }
+    fp_alpha_pass_expr(cmp, alpha, pass, sizeof pass);
+    char suffix[512];
+    const int n = snprintf(
+        suffix, sizeof(suffix),
+        "    %s _rsx_out = %s;\\n"
+        "    const float _rsx_alpha_ref = fp_alpha.x;\\n" """.rstrip(),
+)
+replace(
+    fp,
+    "int rsx_fp_apply_alpha_test_buffered_format(",
+    """int rsx_fp_apply_alpha_test_buffered_format(char* hlsl, u32 out_size, u32 func, int unorm8);
+
+int rsx_fp_apply_alpha_test_buffered(char* hlsl, u32 out_size, u32 func)
+{
+    return rsx_fp_apply_alpha_test_buffered_format(hlsl, out_size, func, 0);
+}
+
+int rsx_fp_apply_alpha_test_buffered_format(""",
+)
+replace(
+    engine,
+    "static u32 eng_pipeline_get(",
+    """extern int rsx_fp_apply_alpha_test_buffered_format(char*, u32, u32, int);
+
+static u32 eng_pipeline_get(""",
+)
+replace(
+    engine,
+    """            rsx_fp_apply_alpha_test_buffered(s_ps_hlsl, sizeof s_ps_hlsl,
+                                             rs->alpha_func) < 0)""",
+    """            rsx_fp_apply_alpha_test_buffered_format(s_ps_hlsl, sizeof s_ps_hlsl,
+                rs->alpha_func, rt_fmt == RSX_BE_FMT_R8G8B8A8) < 0)""",
+)
 replace(
     engine,
     '        fprintf(f, "P6\\n%u %u\\n255\\n", s->w, s->h);',
