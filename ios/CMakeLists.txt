@@ -25,14 +25,19 @@ target_compile_options(BakuganMetal PRIVATE "$<$<COMPILE_LANGUAGE:OBJC>:-fobjc-a
 set(BAKUGAN_PORT_DIR "" CACHE PATH "Prepared game runner source for a local native build")
 if(BAKUGAN_PORT_DIR)
     add_subdirectory("${BAKUGAN_PORT_DIR}/bakugan-recomp" game EXCLUDE_FROM_ALL)
-    target_sources(BakuganMetal PRIVATE native/guest_port.cpp native/movie_apple.mm native/save_picker.m)
+    target_sources(BakuganMetal PRIVATE
+        native/guest_port.cpp
+        native/movie_apple.mm
+        native/save_picker.m
+        native/sixaxis_motion.m
+        native/touch_overlay.m)
     target_include_directories(BakuganMetal PRIVATE
         "${BAKUGAN_PORT_DIR}/bakugan-recomp" "${PS3RECOMP_DIR}/libs/system"
         "${PS3RECOMP_DIR}/libs/input")
     target_compile_definitions(BakuganMetal PRIVATE BAKUGAN_HAS_GUEST=1)
     target_compile_options(BakuganMetal PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
     set_target_properties(BakuganMetal PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
-    target_link_libraries(BakuganMetal PRIVATE "-framework AVFoundation")
+    target_link_libraries(BakuganMetal PRIVATE "-framework AVFoundation" "-framework CoreMotion")
     # Static SPU registration uses constructors without symbol references.
     target_link_libraries(BakuganMetal PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,BakuganRecomp>")
 else()

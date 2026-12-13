@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "movie_video.h"
+extern "C" int bakugan_ios_is_muted(void);
 
 namespace {
 AVPlayerLayer* movie_layer;
@@ -35,6 +36,14 @@ extern "C" void bakugan_ios_clear_movie_plane()
 
 // Called by title hooks that need to distinguish movies from RSX scenes.
 extern "C" int bakugan_ios_movie_active() { return showing_movie.load(); }
+
+extern "C" void bakugan_ios_sync_movie_mute(int muted)
+{
+    on_main(^{
+        if (movie_layer.player)
+            movie_layer.player.muted = (muted != 0);
+    });
+}
 
 struct MovieVideo::Impl {
     AVPlayer* player = nil;
@@ -69,6 +78,7 @@ int32_t MovieVideo::open(const std::filesystem::path& path, VideoFrame& format)
         on_main(^{
             AVPlayerItem* item = [AVPlayerItem playerItemWithAsset:asset];
             impl_->player = [AVPlayer playerWithPlayerItem:item];
+            impl_->player.muted = (bakugan_ios_is_muted() != 0);
             NSNotificationCenter* notifications = NSNotificationCenter.defaultCenter;
             void (^mark_done)(NSNotification*) = ^(NSNotification* notification) {
                 (void)notification;

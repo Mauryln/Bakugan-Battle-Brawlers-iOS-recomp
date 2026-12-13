@@ -26,6 +26,7 @@ replace(
 // The UIKit host owns the layer and sets it before starting the RSX thread.
 static CAMetalLayer* s_host_layer;
 static int s_host_probe;
+static unsigned s_ios_present_frames;
 
 void bakugan_metal_attach_layer(void* layer)
 {
@@ -35,6 +36,11 @@ void bakugan_metal_attach_layer(void* layer)
 void bakugan_metal_probe_mode(int enabled)
 {
     s_host_probe = enabled;
+}
+
+unsigned bakugan_ios_present_frame_count(void)
+{
+    return __atomic_load_n(&s_ios_present_frames, __ATOMIC_RELAXED);
 }
 #else
 static NSWindow*           s_window;
@@ -159,6 +165,8 @@ replace(
 
 #if TARGET_OS_IPHONE
 static atomic_uint s_ios_touch_buttons;
+static atomic_uint s_ios_touch_sticks = 0x80808080u;
+static atomic_uint_least64_t s_ios_touch_sensors;
 
 void bakugan_ios_touch_button(uint16_t button, int pressed)
 {
@@ -168,9 +176,30 @@ void bakugan_ios_touch_button(uint16_t button, int pressed)
         atomic_fetch_and_explicit(&s_ios_touch_buttons, ~(unsigned)button, memory_order_relaxed);
 }
 
+void bakugan_ios_touch_set_sticks(uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry)
+{
+    const unsigned packed = (unsigned)lx | ((unsigned)ly << 8) | ((unsigned)rx << 16) | ((unsigned)ry << 24);
+    atomic_store_explicit(&s_ios_touch_sticks, packed, memory_order_relaxed);
+}
+
+void bakugan_ios_touch_set_sensors(int enabled, uint16_t sx, uint16_t sy, uint16_t sz, uint16_t sg)
+{
+    uint64_t packed = 0;
+    if (enabled) {
+        const uint64_t cx = sx > 1023u ? 1023u : sx;
+        const uint64_t cy = sy > 1023u ? 1023u : sy;
+        const uint64_t cz = sz > 1023u ? 1023u : sz;
+        const uint64_t cg = sg > 1023u ? 1023u : sg;
+        packed = (1ULL << 40) | cx | (cy << 10) | (cz << 20) | (cg << 30);
+    }
+    atomic_store_explicit(&s_ios_touch_sensors, packed, memory_order_relaxed);
+}
+
 void bakugan_ios_touch_reset(void)
 {
     atomic_store_explicit(&s_ios_touch_buttons, 0, memory_order_relaxed);
+    atomic_store_explicit(&s_ios_touch_sticks, 0x80808080u, memory_order_relaxed);
+    atomic_store_explicit(&s_ios_touch_sensors, 0, memory_order_relaxed);
 }
 #endif
 """,
@@ -183,6 +212,19 @@ replace(
         const unsigned touch = atomic_load_explicit(&s_ios_touch_buttons, memory_order_relaxed);
         data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |= (u16)(touch & 0xFF);
         data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)(touch >> 8);
+        const unsigned sticks = atomic_load_explicit(&s_ios_touch_sticks, memory_order_relaxed);
+        const u8 tlx = (u8)(sticks & 0xFFu);
+        const u8 tly = (u8)((sticks >> 8) & 0xFFu);
+        const u8 trx = (u8)((sticks >> 16) & 0xFFu);
+        const u8 try_ = (u8)((sticks >> 24) & 0xFFu);
+        if (tlx != 128u || tly != 128u) {
+            data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X] = tlx;
+            data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y] = tly;
+        }
+        if (trx != 128u || try_ != 128u) {
+            data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] = trx;
+            data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = try_;
+        }
         static atomic_uint last_touch;
         if (atomic_exchange_explicit(&last_touch, touch, memory_order_relaxed) != touch)
             fprintf(stderr, "[touch] cellPad port=0 buttons=%04x sticks=%u,%u/%u,%u\\n",
@@ -190,6 +232,76 @@ replace(
     }
 #endif
     /* PAD_REPLAY: a recorded playthrough overrides the host pad. Applied here,""",
+)
+replace(
+    pad,
+    """        pad_direction_motion(&data->button[CELL_PAD_BTN_OFFSET_SENSOR_X],
+            up, down, left, right);""",
+    """        pad_direction_motion(&data->button[CELL_PAD_BTN_OFFSET_SENSOR_X],
+            up, down, left, right);
+#if TARGET_OS_IPHONE
+        if (port_no == 0 &&
+            !(data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] & (CELL_PAD_CTRL_R3 | CELL_PAD_CTRL_L3))) {
+            const uint64_t sens = atomic_load_explicit(&s_ios_touch_sensors, memory_order_relaxed);
+            if (sens & (1ULL << 40)) {
+                data->button[CELL_PAD_BTN_OFFSET_SENSOR_X] = (u16)(sens & 0x3FFu);
+                data->button[CELL_PAD_BTN_OFFSET_SENSOR_Y] = (u16)((sens >> 10) & 0x3FFu);
+                data->button[CELL_PAD_BTN_OFFSET_SENSOR_Z] = (u16)((sens >> 20) & 0x3FFu);
+                data->button[CELL_PAD_BTN_OFFSET_SENSOR_G] = (u16)((sens >> 30) & 0x3FFu);
+            }
+        }
+#endif""",
+)
+
+audio = root / "libs/audio/cellAudio.c"
+replace(
+    audio,
+    """static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
+{
+    if (s_sdl_audio_dev) {
+        SDL_QueueAudio(s_sdl_audio_dev, stereo_samples,
+                       num_samples * 2 * sizeof(float));
+    }
+}""",
+    """#ifdef __APPLE__
+static int s_ios_audio_mute = -1;
+
+void bakugan_ios_set_mute(int muted)
+{
+    __atomic_store_n(&s_ios_audio_mute, muted ? 1 : 0, __ATOMIC_RELAXED);
+}
+
+int bakugan_ios_is_muted(void)
+{
+    int cur = __atomic_load_n(&s_ios_audio_mute, __ATOMIC_RELAXED);
+    if (cur < 0) {
+        const char* env = getenv("PS3_MUTE");
+        cur = (env && atoi(env) != 0) ? 1 : 0;
+        __atomic_store_n(&s_ios_audio_mute, cur, __ATOMIC_RELAXED);
+    }
+    return cur;
+}
+#endif
+
+static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
+{
+    if (!s_sdl_audio_dev)
+        return;
+#ifdef __APPLE__
+    if (bakugan_ios_is_muted()) {
+        static const float silence[512];
+        u32 left = num_samples * 2u;
+        while (left > 0u) {
+            const u32 chunk = left > 512u ? 512u : left;
+            SDL_QueueAudio(s_sdl_audio_dev, silence, chunk * (u32)sizeof(float));
+            left -= chunk;
+        }
+        return;
+    }
+#endif
+    SDL_QueueAudio(s_sdl_audio_dev, stereo_samples,
+                   num_samples * 2 * sizeof(float));
+}""",
 )
 
 engine = root / "libs/video/rsx_draw_engine.c"
@@ -369,6 +481,7 @@ replace(
 #if TARGET_OS_IPHONE
             static unsigned visible_frames;
             const unsigned frame = ++visible_frames;
+            __atomic_fetch_add(&s_ios_present_frames, 1u, __ATOMIC_RELAXED);
             id<MTLBuffer> sample = nil;
             const MTLPixelFormat format = [present_dst pixelFormat];
             if (((frame <= 151 && frame % 30 == 1) || frame % 900 == 1) &&
