@@ -12,6 +12,7 @@
 #ifdef BAKUGAN_HAS_GUEST
 #import <AVFoundation/AVFoundation.h>
 #import <CommonCrypto/CommonDigest.h>
+#include "cellPad.h"
 #include "guest_port.h"
 extern void SDL_SetMainReady(void);
 extern void bakugan_ios_set_movie_layer(void* layer);
@@ -87,6 +88,7 @@ static void start_diagnostics(void)
 @property(nonatomic) UIButton* play_button;
 @property(nonatomic) BOOL guest_started;
 @property(nonatomic) UIStackView* controls;
+@property(nonatomic) UIStackView* touch_controls;
 @property(nonatomic) NSArray<NSLayoutConstraint*>* preview_layout;
 @property(nonatomic) NSArray<NSLayoutConstraint*>* game_layout;
 #endif
@@ -254,6 +256,58 @@ static BOOL matches_pal_elf(NSURL* elf)
     return [hex isEqualToString:@"2bfd1732128fa58cfbc2f1c76b46f78dfc97c0ac9bc87a2f9176bf005a06aba1"];
 }
 
+- (void)touch_pressed:(UIButton*)button
+{
+    bakugan_ios_touch_button((uint16_t)button.tag, 1);
+}
+
+- (void)touch_released:(UIButton*)button
+{
+    bakugan_ios_touch_button((uint16_t)button.tag, 0);
+}
+
+- (UIButton*)touch_button:(NSString*)title mask:(uint16_t)mask
+{
+    UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration* config = [UIButtonConfiguration filledButtonConfiguration];
+    config.title = title;
+    config.baseBackgroundColor = [UIColor colorWithWhite:0.14 alpha:0.85];
+    config.baseForegroundColor = UIColor.whiteColor;
+    button.configuration = config;
+    button.tag = mask;
+    [button.widthAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    [button.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    [button addTarget:self action:@selector(touch_pressed:) forControlEvents:UIControlEventTouchDown];
+    [button addTarget:self action:@selector(touch_released:)
+       forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside |
+                        UIControlEventTouchCancel | UIControlEventTouchDragExit];
+    return button;
+}
+
+- (void)show_touch_controls
+{
+    UIStackView* bar = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self touch_button:@"←" mask:CELL_PAD_CTRL_LEFT],
+        [self touch_button:@"↑" mask:CELL_PAD_CTRL_UP],
+        [self touch_button:@"↓" mask:CELL_PAD_CTRL_DOWN],
+        [self touch_button:@"→" mask:CELL_PAD_CTRL_RIGHT],
+        [self touch_button:@"Volver" mask:CELL_PAD_CTRL_CIRCLE],
+        [self touch_button:@"Start" mask:CELL_PAD_CTRL_START],
+        [self touch_button:@"Confirmar ×" mask:CELL_PAD_CTRL_CROSS],
+    ]];
+    bar.spacing = 4;
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:bar];
+    UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [bar.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [bar.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-4],
+        [bar.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor],
+        [bar.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor],
+    ]];
+    self.touch_controls = bar;
+}
+
 - (void)start_game
 {
     NSURL* elf = self.game_elf;
@@ -271,6 +325,7 @@ static BOOL matches_pal_elf(NSURL* elf)
     bakugan_metal_close_probe();
     self.metal_button.enabled = NO;
     self.controls.hidden = YES;
+    [self show_touch_controls];
     [NSLayoutConstraint deactivateConstraints:self.preview_layout];
     [NSLayoutConstraint activateConstraints:self.game_layout];
     NSLayoutConstraint* preferred_width = [self.surface.widthAnchor
@@ -288,6 +343,16 @@ static BOOL matches_pal_elf(NSURL* elf)
     bakugan_ios_set_movie_layer((__bridge void*)movie_layer);
     bakugan_ios_set_save_picker(self);
 
+    NSURL* capture = [diagnostic_log_url.URLByDeletingLastPathComponent
+        URLByAppendingPathComponent:@"RSX-Startup" isDirectory:YES];
+    if (capture && [NSFileManager.defaultManager createDirectoryAtURL:capture
+                               withIntermediateDirectories:YES attributes:nil error:nil]) {
+        setenv("RSX_ENGINE_PASS_DUMP", capture.fileSystemRepresentation, 1);
+        setenv("RSX_ENGINE_PASS_DUMP_MINDRAWS", "18", 1);
+        setenv("RSX_ENGINE_PASS_DUMP_MAX", "6", 1);
+        setenv("RSX_ENGINE_PASS_DUMP_DRAWS", "1", 1);
+    }
+
     NSThread* worker = [[NSThread alloc] initWithBlock:^{
         @autoreleasepool {
             int status = bakugan_ios_start_guest((__bridge void*)layer, elf.fileSystemRepresentation,
@@ -296,6 +361,9 @@ static BOOL matches_pal_elf(NSURL* elf)
             dispatch_async(dispatch_get_main_queue(), ^{
                 bakugan_ios_set_save_picker(nil);
                 bakugan_ios_set_movie_layer(NULL);
+                bakugan_ios_touch_reset();
+                [self.touch_controls removeFromSuperview];
+                self.touch_controls = nil;
                 [movie_layer removeFromSuperlayer];
                 preferred_width.active = NO;
                 [NSLayoutConstraint deactivateConstraints:self.game_layout];
@@ -344,6 +412,7 @@ static BOOL matches_pal_elf(NSURL* elf)
 #ifdef BAKUGAN_HAS_GUEST
 - (void)applicationWillResignActive:(UIApplication*)application
 {
+    bakugan_ios_touch_reset();
     bakugan_ios_set_foreground(0);
 }
 

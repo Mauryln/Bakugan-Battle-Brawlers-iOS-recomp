@@ -136,9 +136,60 @@ extern kern_return_t mach_vm_region(vm_map_read_t, mach_vm_address_t*, mach_vm_s
 #  endif""",
 )
 
-loader = root / "runtime/ppu/ppu_loader.cpp"
+pad = root / "libs/input/cellPad.c"
 replace(
-    root / "libs/video/rsx_draw_engine.c",
+    pad,
+    '#include "ps3emu/log_first.h"\n',
+    """#include "ps3emu/log_first.h"
+#include <TargetConditionals.h>
+
+#if TARGET_OS_IPHONE
+static atomic_uint s_ios_touch_buttons;
+
+void bakugan_ios_touch_button(uint16_t button, int pressed)
+{
+    if (pressed)
+        atomic_fetch_or_explicit(&s_ios_touch_buttons, (unsigned)button, memory_order_relaxed);
+    else
+        atomic_fetch_and_explicit(&s_ios_touch_buttons, ~(unsigned)button, memory_order_relaxed);
+}
+
+void bakugan_ios_touch_reset(void)
+{
+    atomic_store_explicit(&s_ios_touch_buttons, 0, memory_order_relaxed);
+}
+#endif
+""",
+)
+replace(
+    pad,
+    "    /* PAD_REPLAY: a recorded playthrough overrides the host pad. Applied here,",
+    """#if TARGET_OS_IPHONE
+    if (port_no == 0) {
+        const unsigned touch = atomic_load_explicit(&s_ios_touch_buttons, memory_order_relaxed);
+        data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |= (u16)(touch & 0xFF);
+        data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)(touch >> 8);
+        static atomic_uint last_touch;
+        if (atomic_exchange_explicit(&last_touch, touch, memory_order_relaxed) != touch)
+            fprintf(stderr, "[touch] cellPad port=0 buttons=%04x\\n", touch);
+    }
+#endif
+    /* PAD_REPLAY: a recorded playthrough overrides the host pad. Applied here,""",
+)
+
+engine = root / "libs/video/rsx_draw_engine.c"
+replace(
+    engine,
+    '        fprintf(f, "P6\\n%u %u\\n255\\n", s->w, s->h);',
+    """        size_t nonblack = 0;
+        for (size_t i = 0; i < (size_t)s->w * s->h; i++)
+            nonblack += (rgb[i * 3] | rgb[i * 3 + 1] | rgb[i * 3 + 2]) != 0;
+        fprintf(stderr, "[scanout] capture %s target=%08x size=%ux%u nonblack=%zu\\n",
+                strrchr(path, '/') ? strrchr(path, '/') + 1 : path, s->offset, s->w, s->h, nonblack);
+        fprintf(f, "P6\\n%u %u\\n255\\n", s->w, s->h);""",
+)
+replace(
+    engine,
     """    pd_present(target);
     g.last_present_surface = target;""",
     """#if defined(__APPLE__)
@@ -207,6 +258,7 @@ replace(
 #endif
                 (void)_unused;""",
 )
+loader = root / "runtime/ppu/ppu_loader.cpp"
 replace(
     loader,
     "#include <unistd.h>\n#endif",

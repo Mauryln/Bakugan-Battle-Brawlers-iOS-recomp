@@ -27,7 +27,8 @@ if(BAKUGAN_PORT_DIR)
     add_subdirectory("${BAKUGAN_PORT_DIR}/bakugan-recomp" game EXCLUDE_FROM_ALL)
     target_sources(BakuganMetal PRIVATE native/guest_port.cpp native/movie_apple.mm native/save_picker.m)
     target_include_directories(BakuganMetal PRIVATE
-        "${BAKUGAN_PORT_DIR}/bakugan-recomp" "${PS3RECOMP_DIR}/libs/system")
+        "${BAKUGAN_PORT_DIR}/bakugan-recomp" "${PS3RECOMP_DIR}/libs/system"
+        "${PS3RECOMP_DIR}/libs/input")
     target_compile_definitions(BakuganMetal PRIVATE BAKUGAN_HAS_GUEST=1)
     target_compile_options(BakuganMetal PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
     set_target_properties(BakuganMetal PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
