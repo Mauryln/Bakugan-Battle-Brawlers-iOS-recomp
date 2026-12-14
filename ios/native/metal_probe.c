@@ -4,6 +4,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#ifndef BAKUGAN_HAS_GUEST
+// The standalone renderer has no PPU loader to own its coherence counters.
+#define IOS_DEFINE_GUEST_EPOCH
+#include "ps3emu/ios_guest_epoch.h"
+#endif
+
 #include "rsx_commands.h"
 #include "rsx_metal_backend.h"
 #include "rsx_shader_msl.h"
@@ -19,7 +25,7 @@ int bakugan_ios_realtime_cutscene(void)
     return 0;
 }
 
-// The launcher probe has no guest RAM or page generations.
+// The launcher probe has no guest RAM.
 void ps3_guest_stamp(uint32_t ea, uint32_t size)
 {
     (void)ea;
