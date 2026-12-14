@@ -5,3 +5,15 @@
 *.elf
 *.p12
 *.mobileprovision
+/pictures/
+/logs/
+/keys/
+/game/
+/romfs.img*
+**/key_vault.cs
+**/PS3_GAME/
+**/recompiled/
+**/spu/
+__pycache__/
+*.pyc
+*.BIN

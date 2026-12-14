@@ -1,4 +1,5 @@
 #include "guest_port.h"
+#include "ios_savedata.h"
 #include "cutscene_pacing.h"
 
 #include <atomic>
@@ -25,6 +26,21 @@ extern "C" int bakugan_ios_realtime_cutscene(void)
 
 namespace {
 std::atomic<bool> foreground{true};
+}
+
+extern "C" int bakugan_ios_prepare_saves(const char* data, const char* game)
+{
+    if (!data || !game) return 0;
+    try {
+        const auto saves = bakugan::prepare_ios_savedata(data, game);
+        if (saves.native().size() >= 1024 || setenv("PS3_SAVEDATA_ROOT", saves.c_str(), 1) != 0)
+            return 0;
+        std::fprintf(stderr, "[savedata] Documents/game/%s ready\n", bakugan::IOS_SAVE_PATH);
+        return 1;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "[savedata] Could not prepare saves: %s\n", error.what());
+        return 0;
+    }
 }
 
 extern "C" int bakugan_ios_start_guest(void* layer, const char* elf, const char* data)

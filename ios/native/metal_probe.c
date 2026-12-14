@@ -14,6 +14,11 @@ void bakugan_metal_probe_mode(int enabled);
 #ifndef BAKUGAN_HAS_GUEST
 uint8_t* vm_base;
 
+int bakugan_ios_realtime_cutscene(void)
+{
+    return 0;
+}
+
 // The launcher probe has no guest RAM or page generations.
 void ps3_guest_stamp(uint32_t ea, uint32_t size)
 {
@@ -58,7 +63,7 @@ const char* bakugan_metal_probe(void* layer)
     }
 
     bakugan_metal_attach_layer(layer);
-    ready = rsx_metal_backend_init(1280, 720, "Bakugan Metal") == 0;
+    ready = rsx_metal_backend_init(1280, 720, "Bakugan Battle Brawlers") == 0;
     fprintf(stderr, "[probe] Visible surface init=%d\n", ready);
     if (ready)
         clear_rsx_surface(state);

@@ -426,9 +426,7 @@ static int stream_hd_payload(HDEntry* e, const u8** out_data,
         e->failed = 1;
         return 0;
     }
-    const u32 bytes = bc7_chain_bytes(fw, fh, fmips);
-    memmove(raw, raw + doff, bytes);
-    *out_data = raw;
+    *out_data = raw + doff;
     *out_w = fw;
     *out_h = fh;
     *out_mips = fmips;
@@ -647,7 +645,7 @@ static int tex_override_callback(
         if (bdata && is_bc7 &&
             (hdp = lookup_prompt_hdp(active_pe, bw, bh, bmips, &hdp_sz)) != NULL) {
             const u32 payload_bytes = bc7_chain_bytes(bw, bh, bmips);
-            u8* copy = bfree ? (u8*)bfree : (u8*)malloc(payload_bytes);
+            u8* copy = bfree ? (u8*)bdata : (u8*)malloc(payload_bytes);
             if (copy) {
                 if (!bfree)
                     memcpy(copy, bdata, payload_bytes);
@@ -658,7 +656,7 @@ static int tex_override_callback(
                 *out_mips = bmips;
                 *out_data = copy;
                 *out_is_bc7 = 1u;
-                *out_free_ptr = copy;
+                *out_free_ptr = bfree ? bfree : copy;
                 __atomic_fetch_add(&s_prompt_hits, 1u, __ATOMIC_RELAXED);
                 return 1;
             }

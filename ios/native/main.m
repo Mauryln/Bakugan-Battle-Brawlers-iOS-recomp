@@ -1086,6 +1086,16 @@ static NSUInteger count_files_with_prefix(NSURL* dir)
         return;
     }
 
+#ifdef BAKUGAN_HAS_GUEST
+    NSURL* support = [files URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL* data = [support URLByAppendingPathComponent:@"Bakugan" isDirectory:YES];
+    if (!data || !bakugan_ios_prepare_saves(data.fileSystemRepresentation, game.fileSystemRepresentation)) {
+        self.dataStatusLabel.text = L(@"Could not prepare saves. Check free space and the game folder.",
+                                      @"No se pudieron preparar las partidas. Revisa el espacio y la carpeta game.");
+        return;
+    }
+#endif
+
     NSUInteger hdCount = count_files_with_prefix([documents URLByAppendingPathComponent:@"hd_textures"]);
     if (!hdCount)
         hdCount = count_files_with_prefix([documents URLByAppendingPathComponent:@"mods/hd_textures"]);
@@ -1158,8 +1168,8 @@ static NSUInteger count_files_with_prefix(NSURL* dir)
                 [files fileExistsAtPath:title.path], [files fileExistsAtPath:usrdir.path],
                 is_file.boolValue, file_error.description.UTF8String ?: "none");
         self.dataStatusLabel.text = L(
-            @"Copy romfs.img into Files → Bakugan Metal.",
-            @"Copia romfs.img en Archivos → Bakugan Metal.");
+            @"Copy romfs.img into Files → Bakugan Battle Brawlers.",
+            @"Copia romfs.img en Archivos → Bakugan Battle Brawlers.");
         return;
     }
 
@@ -1817,7 +1827,7 @@ static void ios_log_power(double now)
     const char* variant = "public launcher";
 #endif
     NSISO8601DateFormatter* clock = [NSISO8601DateFormatter new];
-    fprintf(stderr, "\n[launcher] %s | Bakugan Metal %s (%s) | %s | %s %s\n",
+    fprintf(stderr, "\n[launcher] %s | Bakugan Battle Brawlers %s (%s) | %s | %s %s\n",
             [clock stringFromDate:NSDate.date].UTF8String,
             [[bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] UTF8String],
             [[bundle objectForInfoDictionaryKey:@"CFBundleVersion"] UTF8String],
