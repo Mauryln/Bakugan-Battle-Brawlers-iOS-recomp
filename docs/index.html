@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Bakugan Metal · ROMFS Builder</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.mjs"></script>
+</head>
+<body>
+<header>
+    <strong><span class="mark" aria-hidden="true">◈</span> BAKUGAN <i>METAL</i></strong>
+    <a href="https://github.com/Mauryln/metal-test#build-a-playable-ipa">Build the IPA ↗</a>
+</header>
+<main>
+    <section class="hero">
+        <div class="disc" aria-hidden="true"><b>BM</b></div>
+        <div class="copy">
+            <div class="label">BATTLE BRAWLERS &nbsp; / &nbsp; iOS</div>
+            <h1>ROMFS Builder<span>.</span></h1>
+            <p>Prepare your PS3 copy of Bakugan: Battle Brawlers for the iOS Metal port. Everything runs on this device.</p>
+        </div>
+    </section>
+    <section class="panel">
+        <div class="row"><h2>Game source</h2><small>BLES00758 · EUROPE</small></div>
+        <div class="choices">
+            <button id="iso"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/><path d="M5 12a7 7 0 0 1 7-7m7 7a7 7 0 0 1-7 7"/></svg>Choose ISO<span>Decrypted disc image</span></button>
+            <button id="folder"><svg viewBox="0 0 24 24"><path d="M2 18V5q0-2 2-2h6l3 3h7q2 0 2 2v2M2 19l3-9h18l-3 10H2z"/></svg>Choose folder<span>PS3_GAME or its parent</span></button>
+        </div>
+        <input id="disc" type="file" accept=".iso" hidden>
+        <input id="tree" type="file" webkitdirectory multiple hidden>
+        <input id="aux" type="file" accept=".elf,.cs" hidden>
+        <div class="row option">
+            <div><strong>Encrypted EBOOT.BIN?</strong>
+            <p id="helper">Add your installer’s key_vault.cs or a decrypted EBOOT.elf.</p></div>
+            <button id="add">Add file</button>
+            <button id="clear" hidden>Remove</button>
+        </div>
+        <p role="status" id="status">Select a source to check your game files.</p>
+        <progress hidden aria-label="Processing"></progress>
+        <button id="save" disabled>Save romfs.img ↓</button>
+        <a id="download" hidden download="romfs.img">Download romfs.img ↓</a>
+    </section>
+    <section class="guide">
+        <h2>On your iPhone or iPad</h2>
+        <p>Open the playable IPA once. In Files, copy <code>romfs.img</code> directly into <b>On My iPhone / iPad → Bakugan Battle Brawlers</b>. Reopen the app.</p>
+        <details><summary>What do I need?</summary>
+        <p>Use your own European PS3 dump with decrypted disc sectors. A retail SELF inside the dump can still be encrypted. Only the installer’s local C# key arrays are read. No keys are included.</p>
+        <p>Use desktop Chrome or Edge for direct saving and allow at least 5 GB of free space. Other browsers may limit large downloads. Keep this tab and your source files open until saving finishes.</p>
+        <p>The public Actions IPA tests the launcher. Playing requires building the game runner with your own generated PPU and SPU code.</p></details>
+    </section>
+</main>
+<footer><span>Independent fan project</span><a href="https://github.com/Mauryln/metal-test">Source on GitHub ↗</a></footer>
+</body>
+</html>
