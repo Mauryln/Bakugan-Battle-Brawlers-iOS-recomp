@@ -1,14 +1,51 @@
-# Bakugan Metal
+<h1 align="center">Bakugan: Battle Brawlers</h1>
 
-An experimental ARM64 iOS port of **Bakugan: Battle Brawlers** for the European PS3 release **BLES00758**. The app targets iPhone and iPad running iOS or iPadOS 17 or later.
+<p align="center"><strong>PS3 → iPhone &amp; iPad</strong> &nbsp;·&nbsp; ARM64 &nbsp;·&nbsp; Metal &nbsp;·&nbsp; BLES00758 PAL</p>
 
-**[Open ROMFS Builder](https://mauryln.github.io/metal-test/)** · [Build a playable IPA](#build-a-playable-ipa) · [Launcher CI](https://github.com/Mauryln/metal-test/actions/workflows/ios.yml)
+<p align="center">
+  <a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/actions/workflows/ios.yml"><img alt="iOS Metal build" src="https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/actions/workflows/ios.yml/badge.svg?branch=main"></a>
+  <img alt="iOS and iPadOS 17+" src="https://img.shields.io/badge/iOS%20%2F%20iPadOS-17%2B-5752BD">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/License-MIT-25765D"></a>
+</p>
 
-Playing requires two things from your own disc dump. The `romfs.img` file supplies game data. A privately built IPA contains the runner and statically recompiled PPU and SPU code. The public Actions artifact only tests the launcher and Metal renderer.
+<p align="center">
+  <a href="https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/"><strong>ROMFS Builder</strong></a> &nbsp;·&nbsp;
+  <a href="#build-a-playable-ipa">Build the IPA</a> &nbsp;·&nbsp;
+  <a href="#install-and-play">Install &amp; play</a> &nbsp;·&nbsp;
+  <a href="README.es.md">Español</a>
+</p>
+
+<p align="center">
+  <a href="screenshots/mainscreen.jpg"><img width="570" alt="Bakugan title screen on iPad with the touch controller visible" src="screenshots/mainscreen.jpg"></a>
+</p>
+
+## Bakugan Metal
+
+This experimental port runs the European PS3 release of **Bakugan: Battle Brawlers** natively on iPhone and iPad. [PS3Recomp](https://github.com/sp00nznet/ps3recomp) translates the PS3's PPU and SPU programs into C and C++ ahead of time. The iOS build compiles that code for ARM64 and renders the game through Metal.
+
+| Aquos Arena | Haos Arena |
+| :---: | :---: |
+| [![Aiming across the blue Aquos arena](screenshots/aquos-arena.jpg)](screenshots/aquos-arena.jpg) | [![Lining up a throw in the Haos arena](screenshots/haos-arena.jpg)](screenshots/haos-arena.jpg) |
+
+- **Graphics** — Choose 720p, 1080p or 1440p rendering, optional MetalFX upscaling and up to 16× anisotropic filtering.
+- **Controls** — Play with the on-screen controls or a compatible controller. Map Sixaxis motion to the gyroscope, the right stick or both.
+- **Saves** — Back up your progress directly from the Files app.
+
+## Before you start
+
+You'll need iOS or iPadOS 17 or later and your own **BLES00758** disc dump. The iOS port currently supports the European release only.
+
+| What you need | How to get it |
+| --- | --- |
+| Game data · `romfs.img` | [Prepare your ISO or folder in the browser](https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/) |
+| Playable app · `BakuganMetal-private.ipa` | [Build locally with your generated PPU and SPU code](#build-a-playable-ipa) |
+
+> [!IMPORTANT]
+> The public [GitHub Actions artifact](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/actions/workflows/ios.yml) tests the launcher and Metal renderer. It cannot run the game, even with `romfs.img` installed.
 
 ## Prepare the game data
 
-1. Open [ROMFS Builder](https://mauryln.github.io/metal-test/) in desktop Chrome or Edge with at least 5 GB of free space.
+1. Open [ROMFS Builder](https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/) in desktop Chrome or Edge with at least 5 GB of free space.
 2. Select a PS3 ISO with decrypted disc sectors (ISO 9660 or Joliet), the extracted `PS3_GAME` folder, or its parent. Use one complete European dump.
 3. If the executable is still encrypted, choose **Add file** and select your own installer `key_vault.cs` or matching decrypted `EBOOT.elf`. The builder reads literal ERK and RIV arrays from the local installer format. It never runs C# code. No keys are distributed.
 4. Save `romfs.img`. If you need to generate native code, also download the verified `EBOOT.elf` and place it under `game/PS3_GAME/USRDIR/` in the Windows port checkout.
@@ -28,8 +65,8 @@ python3 ios/tools/pack_romfs.py /path/to/PS3_GAME romfs.img --verify
 3. Clone the iOS source and set both absolute paths below. The build script fetches pinned source dependencies and applies the patches inside its own build directory.
 
 ```bash
-git clone https://github.com/Mauryln/metal-test.git
-cd metal-test
+git clone https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp.git
+cd Bakugan-Battle-Brawlers-iOS-recomp
 BAKUGAN_PPU_DIR="/private/path/bakugan-recomp/recompiled" \
 BAKUGAN_SPU_DIR="/private/path/bakugan-recomp/spu" \
 bash ios/tools/build.sh
@@ -62,3 +99,11 @@ bash ios/tools/build.sh
 Run `BAKUGAN_CHECK_RUNNER=1 bash ios/tools/build.sh` with both lift variables unset to reproduce the public launcher build and synthetic link test. The unsigned output is `dist/BakuganMetal.ipa`. The synthetic fixture cannot play the game. Test the save prompt, menu, movies with audio and a battle on hardware.
 
 [build.sh](ios/tools/build.sh) pins PS3Recomp at `a6d76c895f77eb30b90a806c830544e61821b77f` and the Windows runner at `49dc47733859aca5422c6a5adf60432a16dde419`. The iOS adaptations live under [ios/](ios/).
+
+## Credits and related projects
+
+- [Bakugan: Battle Brawlers for Windows and Linux](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp) provides the game runner, installer logic and original build guide.
+- [PS3Recomp](https://github.com/sp00nznet/ps3recomp) provides the static recompilation tools and runtime.
+- The [Bakugan NX installer](https://wiredlainn-afk.github.io/Bakugan-NX/) inspired the local browser workflow.
+
+This independent fan project is unaffiliated with the game’s publishers. The [MIT license](LICENSE) covers the project code. Game assets and trademarks belong to their respective owners.
