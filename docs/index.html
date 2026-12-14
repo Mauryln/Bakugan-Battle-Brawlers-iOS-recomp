@@ -40,15 +40,16 @@
         </div>
         <p role="status" id="status">Select a source to check your game files.</p>
         <progress hidden aria-label="Processing"></progress>
-        <button id="save" disabled>Save romfs.img ↓</button>
+        <button id="waiting" disabled>Download romfs.img ↓</button>
         <a id="download" hidden download="romfs.img">Download romfs.img ↓</a>
+        <a id="elf" hidden download="EBOOT.elf">Download EBOOT.elf for the IPA build ↓</a>
     </section>
     <section class="guide">
         <h2>On your iPhone or iPad</h2>
         <p>Open the playable IPA once. In Files, copy <code>romfs.img</code> directly into <b>On My iPhone / iPad → Bakugan Battle Brawlers</b>. Reopen the app.</p>
         <details><summary>What do I need?</summary>
         <p>Use your own European PS3 dump with decrypted disc sectors. A retail SELF inside the dump can still be encrypted. Only the installer’s local C# key arrays are read. No keys are included.</p>
-        <p>Use desktop Chrome or Edge for direct saving and allow at least 5 GB of free space. Other browsers may limit large downloads. Keep this tab and your source files open until saving finishes.</p>
+        <p>Use desktop Chrome or Edge for large downloads and allow at least 5 GB of free space. Other browsers may limit large downloads. Keep this tab and your source files open until saving finishes.</p>
         <p>The public Actions IPA tests the launcher. Playing requires building the game runner with your own generated PPU and SPU code.</p></details>
     </section>
 </main>

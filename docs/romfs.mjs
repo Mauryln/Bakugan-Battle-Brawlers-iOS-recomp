@@ -102,13 +102,14 @@ export async function prepare(files, extra) {
     if (isVault) check(extra.size < 1024*1024, 'Select a small local key_vault.cs file.')
     const elf = usr+'EBOOT.elf'
     const upper = usr+'EBOOT.ELF'
-    const input = (isVault ? null : extra) || files.get(elf) || files.get(upper) || files.get(usr+'EBOOT.BIN')
+    const bin = files.get(usr+'EBOOT.BIN')
+    const input = (isVault ? bin : extra) || files.get(elf) || files.get(upper) || bin
     check(input, 'Missing USRDIR/EBOOT.BIN. Select your EBOOT.elf below.')
     const verified = await extract(input,isVault ? await extra.text() : '')
     const ready = new Map(files)
     ready.delete(upper)
     ready.set(elf,verified)
-    return pack(ready)
+    return {image:pack(ready), elf:verified}
 }
 
 // DMROMFS1 uses breadth-first directory ranges and raw UTF-8 byte ordering.
@@ -167,6 +168,8 @@ export function pack(files) {
     const header = new Uint8Array(32)
     header.set(encoder.encode('DMROMFS1'))
     const h = new DataView(header.buffer)
-    ;[pos,index.length,entries.length].forEach((v,i)=>h.setBigUint64(8+8*i,BigInt(v),true))
+    h.setBigUint64(8,BigInt(pos),true)
+    h.setBigUint64(16,BigInt(index.length),true)
+    h.setBigUint64(24,BigInt(entries.length),true)
     return new Blob([header,...parts,index],{type:'application/octet-stream'})
 }

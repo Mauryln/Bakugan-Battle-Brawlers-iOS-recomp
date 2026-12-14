@@ -1,45 +1,64 @@
 # Bakugan Metal
 
-Pruebas del port nativo de Bakugan para iPhone y iPad. El launcher, el backend Metal y la build de Apple viven en [ios/](ios/). La build de Windows se mantiene en el [repositorio original](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp).
+An experimental ARM64 iOS port of **Bakugan: Battle Brawlers** for the European PS3 release **BLES00758**. The app targets iPhone and iPad running iOS or iPadOS 17 or later.
 
-El IPA de [GitHub Actions](https://github.com/Mauryln/metal-test/actions) contiene un launcher ARM64 con una prueba sintética de RSX → Metal. El IPA se firma para el dispositivo después de descargarlo. El launcher detecta los datos copiados a la carpeta `game` de la app. La ejecución de Bakugan exige compilar y enlazar los lifts PPU/SPU generados localmente con la copia del usuario.
+**[Open ROMFS Builder](https://mauryln.github.io/metal-test/)** · [Build a playable IPA](#build-a-playable-ipa) · [Launcher CI](https://github.com/Mauryln/metal-test/actions/workflows/ios.yml)
 
-## Probar el launcher
+Playing requires two things from your own disc dump. The `romfs.img` file supplies game data. A privately built IPA contains the runner and statically recompiled PPU and SPU code. The public Actions artifact only tests the launcher and Metal renderer.
 
-1. Descarga el artefacto `BakuganMetal-iOS-unsigned` de Actions y firma el IPA con tu perfil de desarrollo para el iPad o iPhone.
-2. Abre **Bakugan Metal** y pulsa **Probar Metal**. La app comprueba un píxel de una superficie RSX y luego presenta un rectángulo azul en la vista Metal.
-3. El primer arranque crea la carpeta `game`. En **Archivos → En mi iPad / En mi iPhone → Bakugan Metal → game**, copia el contenido de `recompdata/game` de Windows. El ejecutable descifrado debe quedar en `game/PS3_GAME/USRDIR/EBOOT.elf`. Al volver a Bakugan Metal se detecta automáticamente.
+## Prepare the game data
 
-La app escribe `BakuganMetal.log` desde el primer arranque, en **Archivos → En mi iPad / En mi iPhone → Bakugan Metal**. Tras reproducir un problema, pulsa **Compartir log** o adjunta ese archivo desde Archivos. El registro incluye el escaneo de datos y la salida de la prueba Metal o del runner privado. Si supera 2 MiB, el siguiente arranque lo guarda como `BakuganMetal.previous.log`.
+1. Open [ROMFS Builder](https://mauryln.github.io/metal-test/) in desktop Chrome or Edge with at least 5 GB of free space.
+2. Select a PS3 ISO with decrypted disc sectors (ISO 9660 or Joliet), the extracted `PS3_GAME` folder, or its parent. Use one complete European dump.
+3. If the executable is still encrypted, choose **Add file** and select your own installer `key_vault.cs` or matching decrypted `EBOOT.elf`. The builder reads literal ERK and RIV arrays from the local installer format. It never runs C# code. No keys are distributed.
+4. Save `romfs.img`. If you need to generate native code, also download the verified `EBOOT.elf` and place it under `game/PS3_GAME/USRDIR/` in the Windows port checkout.
 
-## Compilar la prueba privada de Bakugan
+The [browser extractor](docs/self.mjs) adapts the [Windows installer](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/blob/main/installer/SelfExtract.cs). All processing runs locally in the tab. The tool checks the title ID, selected core assets and the exact executable hash used by the runner. It does not verify every asset. Split ISOs and encrypted disc sectors are unsupported.
 
-El build privado enlaza el runner ARM64 y tus lifts PPU/SPU de **BLES00758**. Usa Xcode con su SDK de iPhoneOS, CMake, Ninja, Python 3 y pkg-config en un Mac. Recibe los directorios de lifts generados por el [procedimiento del port original](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/blob/49dc47733859aca5422c6a5adf60432a16dde419/docs/BUILD_FROM_SOURCE.md#3-generate-the-european-bles00758-lifts). Puedes generarlos en Windows y trasladarlos a un Mac privado. Conserva juntos los lifts PPU, los SPU de la región y los overlays de audio.
+To run the same site locally, clone this repository, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory docs` and open [localhost](http://127.0.0.1:8000/). To pack an already prepared folder from the command line, ensure it contains `USRDIR/EBOOT.elf` first.
+
+```sh
+python3 ios/tools/pack_romfs.py /path/to/PS3_GAME romfs.img --verify
+```
+
+## Build a playable IPA
+
+1. Follow sections 1–3 of the [pinned Windows source guide](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/blob/49dc47733859aca5422c6a5adf60432a16dde419/docs/BUILD_FROM_SOURCE.md) to generate the PAL lifts from your own executable. These are the C and C++ files generated from the PS3 programs. Keep the complete `bakugan-recomp/recompiled` and `bakugan-recomp/spu` trees, including audio overlays. Transfer both directories privately to the build machine.
+2. Install Xcode with the iPhoneOS SDK, Git, CMake 3.24+, Ninja, Python 3 and pkg-config on macOS. Select the full Xcode developer directory and verify that `xcrun --sdk iphoneos --show-sdk-path` succeeds.
+3. Clone the iOS source and set both absolute paths below. The build script fetches pinned source dependencies and applies the patches inside its own build directory.
 
 ```bash
-BAKUGAN_PPU_DIR=/ruta/privada/recompiled \
-BAKUGAN_SPU_DIR=/ruta/privada/spu \
+git clone https://github.com/Mauryln/metal-test.git
+cd metal-test
+BAKUGAN_PPU_DIR="/private/path/bakugan-recomp/recompiled" \
+BAKUGAN_SPU_DIR="/private/path/bakugan-recomp/spu" \
 bash ios/tools/build.sh
 ```
 
-El resultado es `dist/BakuganMetal-private.ipa`. Firma la build privada con un perfil que incluya las capacidades en [Bakugan.entitlements](ios/native/Bakugan.entitlements). Una vez detectados los datos de `game`, pulsa **Abrir Bakugan**. Conserva ese IPA para uso privado, ya que contiene código recompilado de tu copia. Las partidas se escriben en el contenedor de la app.
+The script checks for `ppu_recomp.h`, `spu_workloads.c` and `spu_audio_overlays.c`. Both path variables must be set to build **`dist/BakuganMetal-private.ipa`**. Keep this IPA private. No disc assets, proprietary lifts, provisioning profiles or signing keys belong in Git.
 
-### Compilación local experimental desde WSL
+### Install and play
 
-Usa un SDK de dispositivo `iPhoneOS*.sdk` extraído de tu copia de Xcode, junto con `libclang_rt.ios.a` de su toolchain. [La guía de xtool](https://xtool.sh/documentation/xtool/installation-linux/) describe cómo extraer el SDK desde el archivo oficial de Apple. El build CMake usa Clang, el linker Mach-O `ld64.lld` y las herramientas de archivos estáticos de LLVM. Usa un directorio de trabajo dentro del filesystem de WSL para compilar.
+Sign the private IPA with a profile supporting the [required entitlements](ios/native/Bakugan.entitlements) for extended virtual addressing and increased memory. Install it on your device and launch once. In Files, copy `romfs.img` directly into **On My iPhone / iPad → Bakugan Battle Brawlers**. Reopen the app and start the game.
+
+An extracted dump can instead go under `game/PS3_GAME/` with `USRDIR/EBOOT.elf`. The app looks for `romfs.img` first. Back up `game/dev_hdd0/home/00000001/savedata/` before uninstalling the app.
+
+### Experimental WSL build
+
+Use your own iPhoneOS device SDK and Darwin `libclang_rt.ios.a` from Xcode. Install LLVM with Clang and `ld64.lld`, CMake, Ninja, Python 3, Git and pkg-config. Keep the build cache on the Linux filesystem.
 
 ```bash
-BAKUGAN_IOS_SDK=/ruta/iPhoneOS.sdk \
-BAKUGAN_IOS_BUILTINS=/ruta/libclang_rt.ios.a \
+BAKUGAN_IOS_SDK=/path/to/iPhoneOS.sdk \
+BAKUGAN_IOS_BUILTINS=/path/to/libclang_rt.ios.a \
 BAKUGAN_LLVM_BIN=/usr/lib/llvm-20/bin \
 BAKUGAN_BUILD_ROOT="$HOME/.cache/bakugan-ios" \
-BAKUGAN_PPU_DIR=/mnt/c/Users/Varelis/Proyects/ps3recomp-performance/bakugan-recomp/recompiled \
-BAKUGAN_SPU_DIR=/mnt/c/Users/Varelis/Proyects/ps3recomp-performance/bakugan-recomp/spu \
+BAKUGAN_PPU_DIR=/path/to/bakugan-recomp/recompiled \
+BAKUGAN_SPU_DIR=/path/to/bakugan-recomp/spu \
 bash ios/tools/build.sh
 ```
 
-El chequeo de Actions enlaza el runner con un lift sintético del toolkit. La prueba del juego real requiere hardware y el dump. Entrada y PCM usan SDL, las películas MP4 usan AVPlayer con los callbacks Sail del port, y las partidas usan un selector UIKit. Queda por comprobar el comportamiento de esas rutas y la paridad visual con Windows en ambos dispositivos. Valida primero el aviso de guardado, el menú y la primera película, antes de comparar la arena.
+## Development
 
-## Referencia de código
+Run `BAKUGAN_CHECK_RUNNER=1 bash ios/tools/build.sh` with both lift variables unset to reproduce the public launcher build and synthetic link test. The unsigned output is `dist/BakuganMetal.ipa`. The synthetic fixture cannot play the game. Test the save prompt, menu, movies with audio and a battle on hardware.
 
-La build iOS parte del runtime que acompaña al port jugable de Windows, con los cambios de plataforma bajo `ios/`. La instantánea se aplica sobre PS3Recomp `a6d76c895f77eb30b90a806c830544e61821b77f` en un checkout exclusivo de la build. Incluye el estado local del runtime del port con base Git `2c0539f` y excluye el experimento de I/O. La versión upstream [v0.20.0](https://github.com/sp00nznet/ps3recomp/releases/tag/v0.20.0) queda como referencia de integración para contrastar antes de actualizar, ya que cambiar el runtime de base también cambia los contratos RSX y SPURS del juego.
+[build.sh](ios/tools/build.sh) pins PS3Recomp at `a6d76c895f77eb30b90a806c830544e61821b77f` and the Windows runner at `49dc47733859aca5422c6a5adf60432a16dde419`. The iOS adaptations live under [ios/](ios/).

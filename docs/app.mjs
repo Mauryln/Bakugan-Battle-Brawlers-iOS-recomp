@@ -1,10 +1,11 @@
 import {iso,folder,prepare} from './romfs.mjs'
 
 const el = id => document.getElementById(id)
-const status = el('status'), save = el('save'), link = el('download')
+const status = el('status'), link = el('download')
 const progress = document.querySelector('progress')
+const elf = el('elf')
 const hint = el('helper').textContent
-let files, image, extra, source
+let files, extra, source
 
 function message(text, error = false) {
     status.textContent = text
@@ -12,19 +13,19 @@ function message(text, error = false) {
 }
 
 function busy(active) {
-    for (const button of document.querySelectorAll('button')) button.disabled = active
+    for (const button of document.querySelectorAll('button:not(#waiting)')) button.disabled = active
     progress.hidden = !active
     progress.removeAttribute('value')
-    save.disabled = active || !image
 }
 
 async function refresh(read) {
     busy(true)
-    if (link.hasAttribute('href')) URL.revokeObjectURL(link.href)
-    link.removeAttribute('href')
-    link.hidden = true
-    save.hidden = false
-    image = null
+    for (const item of [link,elf]) {
+        if (item.hasAttribute('href')) URL.revokeObjectURL(item.href)
+        item.removeAttribute('href')
+        item.hidden = true
+    }
+    el('waiting').hidden = false
     try {
         if (read) {
             files = null
@@ -33,13 +34,14 @@ async function refresh(read) {
         }
         if (!files) return message('Select your game source.')
         message('Verifying ' + source + ' and preparing EBOOT.elf…')
-        image = await prepare(files,extra)
+        const prepared = await prepare(files,extra)
+        const image = prepared.image
+        elf.href = URL.createObjectURL(prepared.elf)
+        elf.hidden = false
         message(source + ' · ELF verified · ' + (image.size/1e9).toFixed(2) + ' GB ready')
-        if (!window.showSaveFilePicker) {
-            link.href = URL.createObjectURL(image)
-            link.hidden = false
-            save.hidden = true
-        }
+        link.href = URL.createObjectURL(image)
+        link.hidden = false
+        el('waiting').hidden = true
     } catch (error) {
         message(error.message,true)
     } finally {
@@ -72,27 +74,3 @@ function attach(file) {
 }
 picker('add','aux',([file])=>attach(file))
 el('clear').onclick = ()=>attach(null)
-
-save.onclick = async () => {
-    busy(true)
-    let writer
-    try {
-        const handle = await window.showSaveFilePicker({suggestedName:'romfs.img'})
-        writer = await handle.createWritable()
-        let written = 0
-        progress.max = image.size
-        await image.stream().pipeThrough(new TransformStream({
-            transform(chunk,controller) {
-                written += chunk.length
-                progress.value = written
-                message('Saving romfs.img · ' + Math.floor(written/image.size*100) + '%')
-                controller.enqueue(chunk)
-            }
-        })).pipeTo(writer)
-        message('Saved ' + handle.name + '. Copy it to the app in Files.')
-    } catch (error) {
-        message(error.name === 'AbortError' ? 'Save cancelled. You can try again.' : error.message,true)
-    } finally {
-        busy(false)
-    }
-}
