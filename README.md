@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18"><strong>Download iOS v1.0.18</strong></a> &nbsp;·&nbsp;
   <a href="https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/"><strong>ROMFS Builder</strong></a> &nbsp;·&nbsp;
   <a href="#build-a-playable-ipa">Build the IPA</a> &nbsp;·&nbsp;
   <a href="#install-and-play">Install &amp; play</a> &nbsp;·&nbsp;
@@ -31,6 +32,12 @@ This experimental port runs the European PS3 release of **Bakugan: Battle Brawle
 - **Controls** — Play with the on-screen controls or a compatible controller. Map Sixaxis motion to the gyroscope, the right stick or both.
 - **Saves** — Back up your progress directly from the Files app.
 
+## Download and play
+
+The playable release **`Bakugan-Battle-Brawlers-iOS-1.0.18.ipa`** (v1.0.18, build 27) is available from the [iOS v1.0.18 release](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18).
+
+The IPA contains the project's hand-rebuilt iOS binaries, Metal runtime and bundled HD textures. **It does not include game data**, and it is unsigned: sign it with your own profile that supports the [required entitlements](ios/native/Bakugan.entitlements) before installing.
+
 ## Before you start
 
 You'll need iOS or iPadOS 17 or later and your own **BLES00758** disc dump. The iOS port currently supports the European release only.
@@ -38,10 +45,10 @@ You'll need iOS or iPadOS 17 or later and your own **BLES00758** disc dump. The 
 | What you need | How to get it |
 | --- | --- |
 | Game data · `romfs.img` | [Prepare your ISO or folder in the browser](https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/) |
-| Playable app · `BakuganMetal-private.ipa` | [Build locally with your generated PPU and SPU code](#build-a-playable-ipa) |
+| Playable app · `Bakugan-Battle-Brawlers-iOS-1.0.18.ipa` | [Download from the iOS v1.0.18 release](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18) |
 
 > [!IMPORTANT]
-> The public [GitHub Actions artifact](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/actions/workflows/ios.yml) tests the launcher and Metal renderer. It cannot run the game, even with `romfs.img` installed.
+> The public [GitHub Actions artifact](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/actions/workflows/ios.yml) only tests the launcher and Metal renderer. It cannot run the game, even with `romfs.img` installed. Use the release IPA above or [build the IPA yourself](#build-a-playable-ipa).
 
 ## Prepare the game data
 
@@ -72,11 +79,11 @@ BAKUGAN_SPU_DIR="/private/path/bakugan-recomp/spu" \
 bash ios/tools/build.sh
 ```
 
-The script checks for `ppu_recomp.h`, `spu_workloads.c` and `spu_audio_overlays.c`. Both path variables must be set to build **`dist/BakuganMetal-private.ipa`**. Keep this IPA private. No disc assets, proprietary lifts, provisioning profiles or signing keys belong in Git.
+The script checks for `ppu_recomp.h`, `spu_workloads.c` and `spu_audio_overlays.c`. Both path variables must be set to build **`dist/BakuganMetal-private.ipa`**. The published release IPA uses the project's hand-rebuilt iOS binaries. No disc assets, game executables, provisioning profiles or signing keys are distributed in Git.
 
 ### Install and play
 
-Sign the private IPA with a profile supporting the [required entitlements](ios/native/Bakugan.entitlements) for extended virtual addressing and increased memory. Install it on your device and launch once. In Files, copy `romfs.img` directly into **On My iPhone / iPad → Bakugan Battle Brawlers**. Reopen the app and start the game.
+Sign the release or locally built IPA with a profile supporting the [required entitlements](ios/native/Bakugan.entitlements) for extended virtual addressing and increased memory. Install it on your device and launch once. In Files, copy `romfs.img` directly into **On My iPhone / iPad → Bakugan Battle Brawlers**. Reopen the app and start the game.
 
 An extracted dump can instead go under `game/PS3_GAME/` with `USRDIR/EBOOT.elf`. The app looks for `romfs.img` first. Back up `game/dev_hdd0/home/00000001/savedata/` before uninstalling the app.
 

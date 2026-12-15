@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18"><strong>Descargar iOS v1.0.18</strong></a> &nbsp;·&nbsp;
   <a href="https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/"><strong>ROMFS Builder</strong></a> &nbsp;·&nbsp;
   <a href="#compilar-el-ipa-jugable">Compilar el IPA</a> &nbsp;·&nbsp;
   <a href="#instalar-y-jugar">Instalar y jugar</a> &nbsp;·&nbsp;
@@ -31,6 +32,12 @@ Este port experimental permite jugar a la edición europea de **Bakugan: Battle 
 - **Controles** — Juega con la pantalla táctil o un mando compatible. Para los movimientos de Sixaxis puedes usar el giroscopio, el stick derecho o ambos.
 - **Partidas** — Haz una copia de tu progreso desde la app Archivos.
 
+## Descargar y jugar
+
+El lanzamiento jugable **`Bakugan-Battle-Brawlers-iOS-1.0.18.ipa`** (v1.0.18, build 27) está disponible en la [release iOS v1.0.18](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18).
+
+El IPA contiene los binarios de iOS reconstruidos a mano por el proyecto, el runtime Metal y las texturas HD incluidas. **No incluye datos del juego** y no está firmado: fírmalo con tu propio perfil que admita los [permisos necesarios](ios/native/Bakugan.entitlements) antes de instalarlo.
+
 ## Antes de empezar
 
 Necesitas iOS o iPadOS 17 o posterior y una copia de tu disco europeo de PS3 **BLES00758**. Por ahora, el port de iOS solo admite esa edición.
@@ -38,10 +45,10 @@ Necesitas iOS o iPadOS 17 o posterior y una copia de tu disco europeo de PS3 **B
 | Qué necesitas | Cómo obtenerlo |
 | --- | --- |
 | Datos del juego · `romfs.img` | [Prepara tu ISO o carpeta en el navegador](https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/) |
-| Aplicación jugable · `BakuganMetal-private.ipa` | [Compila el IPA con tu código PPU y SPU](#compilar-el-ipa-jugable) |
+| Aplicación jugable · `Bakugan-Battle-Brawlers-iOS-1.0.18.ipa` | [Descargar de la release iOS v1.0.18](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18) |
 
 > [!IMPORTANT]
-> El IPA público de [GitHub Actions](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/actions/workflows/ios.yml) sirve para probar el launcher y el renderizador Metal. No ejecuta el juego, aunque instales `romfs.img`.
+> El IPA público de [GitHub Actions](https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/actions/workflows/ios.yml) solo sirve para probar el launcher y el renderizador Metal. No ejecuta el juego, aunque instales `romfs.img`. Usa el IPA de la release o [compílalo tú mismo](#compilar-el-ipa-jugable).
 
 ## Preparar los datos del juego
 
@@ -72,11 +79,11 @@ BAKUGAN_SPU_DIR="/private/path/bakugan-recomp/spu" \
 bash ios/tools/build.sh
 ```
 
-El script busca `ppu_recomp.h`, `spu_workloads.c` y `spu_audio_overlays.c`. Define ambas rutas para generar **`dist/BakuganMetal-private.ipa`**. Conserva el IPA para uso privado. Evita subir a Git datos del disco, código generado del juego, perfiles de aprovisionamiento o claves de firma.
+El script busca `ppu_recomp.h`, `spu_workloads.c` y `spu_audio_overlays.c`. Define ambas rutas para generar **`dist/BakuganMetal-private.ipa`**. El IPA publicado en la release usa los binarios de iOS reconstruidos a mano por el proyecto. No se distribuyen en Git datos del disco, ejecutables del juego, perfiles de aprovisionamiento ni claves de firma.
 
 ### Instalar y jugar
 
-Firma el IPA privado con un perfil que admita los [permisos necesarios](ios/native/Bakugan.entitlements) de memoria y direccionamiento virtual ampliado. Instálalo y ábrelo una vez. En Archivos, copia `romfs.img` directamente en **En mi iPhone o iPad → Bakugan Battle Brawlers**. Vuelve a abrir la app e inicia el juego.
+Firma el IPA de la release o el compilado localmente con un perfil que admita los [permisos necesarios](ios/native/Bakugan.entitlements) de memoria y direccionamiento virtual ampliado. Instálalo y ábrelo una vez. En Archivos, copia `romfs.img` directamente en **En mi iPhone o iPad → Bakugan Battle Brawlers**. Vuelve a abrir la app e inicia el juego.
 
 También puedes colocar el juego extraído en `game/PS3_GAME/` con `USRDIR/EBOOT.elf`. La app busca primero `romfs.img`. Antes de desinstalar, guarda una copia de `game/dev_hdd0/home/00000001/savedata/`.
 

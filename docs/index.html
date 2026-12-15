@@ -12,7 +12,7 @@
 <body>
 <header>
     <strong><span class="mark" aria-hidden="true">◈</span> BAKUGAN <i>METAL</i></strong>
-    <a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp#build-a-playable-ipa">Build the IPA ↗</a>
+    <a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18">Download IPA v1.0.18 ↗</a>
 </header>
 <main>
     <section class="hero">
@@ -22,6 +22,16 @@
             <h1>ROMFS Builder<span>.</span></h1>
             <p>Prepare your PS3 copy of Bakugan: Battle Brawlers for the iOS Metal port. Everything runs on this device.</p>
         </div>
+    </section>
+    <section class="guide release">
+        <h2>Download the iOS app</h2>
+        <p><a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/releases/tag/v1.0.18"><b>Bakugan-Battle-Brawlers-iOS-1.0.18.ipa</b> ↗</a> — v1.0.18 (27), iOS/iPadOS 17+, ARM64 and Metal. The IPA contains the hand-rebuilt iOS binaries and bundled HD textures, without game data. It is unsigned: sign it with your own profile supporting the <a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-iOS-recomp/blob/main/ios/native/Bakugan.entitlements">required entitlements</a>, then install it on your device.</p>
+        <ol>
+            <li>Download the IPA above, sign it and install it on your iPhone or iPad.</li>
+            <li>Open the app once.</li>
+            <li>Build <code>romfs.img</code> below from your own European PS3 dump (<code>BLES00758</code>).</li>
+            <li>In Files, copy <code>romfs.img</code> into <b>On My iPhone / iPad → Bakugan Battle Brawlers</b> and reopen the app.</li>
+        </ol>
     </section>
     <section class="panel">
         <div class="row"><h2>Game source</h2><small>BLES00758 · EUROPE</small></div>
@@ -46,7 +56,7 @@
     </section>
     <section class="guide">
         <h2>On your iPhone or iPad</h2>
-        <p>Open the playable IPA once. In Files, copy <code>romfs.img</code> directly into <b>On My iPhone / iPad → Bakugan Battle Brawlers</b>. Reopen the app.</p>
+        <p>Sign and install the release IPA, then open it once. In Files, copy <code>romfs.img</code> directly into <b>On My iPhone / iPad → Bakugan Battle Brawlers</b>. Reopen the app.</p>
         <details><summary>What do I need?</summary>
         <p>Use your own European PS3 dump with decrypted disc sectors. A retail SELF inside the dump can still be encrypted. Only the installer’s local C# key arrays are read. No keys are included.</p>
         <p>Use desktop Chrome or Edge for large downloads and allow at least 5 GB of free space. Other browsers may limit large downloads. Keep this tab and your source files open until saving finishes.</p>
