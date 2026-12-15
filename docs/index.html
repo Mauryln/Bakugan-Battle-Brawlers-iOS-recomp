@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src https://raw.githubusercontent.com/RPCS3/rpcs3/4e688e77212368e439317dfe913fb58ff9a1a10e/rpcs3/Crypto/key_vault.cpp; base-uri 'none'; form-action 'none'">
 <title>Bakugan Metal · ROMFS Builder</title>
-<link rel="stylesheet" href="style.css?v=3">
-<script type="module" src="app.mjs?v=3"></script>
+<link rel="stylesheet" href="style.css?v=4">
+<script type="module" src="app.mjs?v=4"></script>
 </head>
 <body>
 <header>
@@ -35,6 +35,7 @@
     </section>
     <section class="panel">
         <div class="row"><h2>Game source</h2><small>BLES00758 · EUROPE</small></div>
+        <p>Select your game to build and download <code>romfs.img</code> automatically (4.28 GB). Your game stays on this device. The original encrypted BLES00758 executable requires internet access for a verified public RPCS3 table.</p>
         <div class="choices">
             <button id="iso"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/><path d="M5 12a7 7 0 0 1 7-7m7 7a7 7 0 0 1-7 7"/></svg>Choose ISO<span>Decrypted disc image</span></button>
             <button id="folder"><svg viewBox="0 0 24 24"><path d="M2 18V5q0-2 2-2h6l3 3h7q2 0 2 2v2M2 19l3-9h18l-3 10H2z"/></svg>Choose folder<span>PS3_GAME or its parent</span></button>
@@ -42,9 +43,10 @@
         <input id="disc" type="file" accept=".iso" hidden>
         <input id="tree" type="file" webkitdirectory multiple hidden>
         <input id="aux" type="file" accept=".elf,.cs" hidden>
+        <details id="advanced"><summary>Offline options</summary>
         <div class="row option">
-            <div><strong>Encrypted EBOOT.BIN?</strong>
-            <p id="helper">Select your game first to use the Windows installer, or add EBOOT.elf or your local key_vault.cs.</p></div>
+            <div><strong>Local override</strong>
+            <p id="helper">Add EBOOT.elf or your local key_vault.cs.</p></div>
             <button id="add">Add file</button>
             <button id="clear" hidden>Remove</button>
         </div>
@@ -59,6 +61,7 @@
             </div>
             <p id="manual" hidden>Folder access is unavailable. Run this in PowerShell in your installer folder, replacing the ISO path, then use Add file to select EBOOT.elf.</p>
         </section>
+        </details>
         <p role="status" id="status">Select a source to check your game files.</p>
         <progress hidden aria-label="Processing"></progress>
         <button id="waiting" disabled>Download romfs.img ↓</button>
@@ -69,7 +72,7 @@
         <h2>On your iPhone or iPad</h2>
         <p>Sign and install the release IPA, then open it once. In Files, copy <code>romfs.img</code> directly into <b>On My iPhone / iPad → Bakugan Battle Brawlers</b>. Reopen the app.</p>
         <details><summary>What do I need?</summary>
-        <p>Use your own European PS3 dump with decrypted disc sectors. A retail SELF inside the dump can still be encrypted. The Windows option runs the original extractor on your PC. No keys are included.</p>
+        <p>Use your own European PS3 dump with decrypted disc sectors. A retail SELF inside the dump can still be encrypted. For the supported retail BIN, the browser reads the <a href="https://github.com/RPCS3/rpcs3/blob/4e688e77212368e439317dfe913fb58ff9a1a10e/rpcs3/Crypto/key_vault.cpp">RPCS3 public table</a> as data, checks its SHA-256 and decrypts locally. The Windows installer remains available as a fallback.</p>
         <p>Use desktop Chrome or Edge for large downloads and allow at least 5 GB of free space. Other browsers may limit large downloads. Keep this tab and your source files open until saving finishes.</p>
         <p>The public Actions IPA tests the launcher. Playing requires building the game runner with your own generated PPU and SPU code.</p></details>
     </section>

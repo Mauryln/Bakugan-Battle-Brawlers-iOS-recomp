@@ -54,8 +54,13 @@ Necesitas iOS o iPadOS 17 o posterior y una copia de tu disco europeo de PS3 **B
 
 1. Abre [ROMFS Builder](https://mauryln.github.io/Bakugan-Battle-Brawlers-iOS-recomp/) en Chrome o Edge de escritorio. Deja al menos 5 GB libres.
 2. Selecciona una ISO de PS3 con los sectores del disco descifrados (ISO 9660 o Joliet), la carpeta `PS3_GAME` o su carpeta superior.
-3. Si EBOOT.BIN está cifrado, extrae el [ZIP de Windows v1.5.2.7](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2.7) en una carpeta aparte. En Chrome o Edge pulsa **Choose installer folder** y concede acceso a esa carpeta. La página comprueba el hash del instalador y copia el BIN cifrado en una subcarpeta nueva. Abre PowerShell en la carpeta que contiene `BakuganSetup.exe` y ejecuta el comando que muestra la página. El instalador extrae el ELF y escribe `installer.log`. Deja abierta la pestaña para que detecte el resultado. También puedes usar **Add file** con tu propio `EBOOT.elf` o `key_vault.cs` local.
-4. Descarga `romfs.img`. Para generar el código nativo, descarga también el `EBOOT.elf` verificado y colócalo en `game/PS3_GAME/USRDIR/` dentro del repositorio del port de Windows.
+3. La página descifra el ejecutable original de BLES00758, verifica el ELF e inicia la descarga de `romfs.img` automáticamente. Mantén la pestaña abierta hasta que termine. Si el navegador bloquea la descarga, pulsa **Download again**.
+
+Para el ejecutable cifrado, la página necesita conexión a internet para consultar la [tabla pública de RPCS3](https://github.com/RPCS3/rpcs3/blob/4e688e77212368e439317dfe913fb58ff9a1a10e/rpcs3/Crypto/key_vault.cpp). El navegador comprueba su SHA-256 antes de leerla. La petición usa una URL fija y no envía datos del juego. Si tu copia ya contiene el ELF verificado, se omite la consulta.
+
+En **Offline options** puedes aportar tu `EBOOT.elf` o `key_vault.cs` local. Si falla el modo automático, también puedes usar el instalador de Windows.
+
+Para generar el código nativo, descarga también el `EBOOT.elf` verificado y colócalo en `game/PS3_GAME/USRDIR/` en el repositorio del port de Windows.
 
 El [extractor](docs/self.mjs) adapta el [instalador de Windows](https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/blob/main/installer/SelfExtract.cs). Todo se procesa en la pestaña. Se verifica la región, algunos archivos principales y el hash del ejecutable. No se comprueban todos los recursos. Las ISO divididas o con sectores cifrados no son compatibles.
 

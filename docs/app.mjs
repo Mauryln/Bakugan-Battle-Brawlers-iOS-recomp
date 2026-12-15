@@ -1,4 +1,4 @@
-import {iso,folder,prepare} from './romfs.mjs?v=3'
+import {iso,folder,prepare} from './romfs.mjs?v=4'
 
 const el = id => document.getElementById(id)
 const status = el('status'), link = el('download')
@@ -40,10 +40,12 @@ async function refresh(read) {
         const image = prepared.image
         elf.href = URL.createObjectURL(prepared.elf)
         elf.hidden = false
-        message(source + ' · ELF verified · ' + (image.size/1e9).toFixed(2) + ' GB ready')
         link.href = URL.createObjectURL(image)
         link.hidden = false
         el('waiting').hidden = true
+        link.textContent = 'Download again if needed ↓'
+        link.click()
+        message(source + ' · ELF verified · Download requested (' + (image.size/1e9).toFixed(2) + ' GB). Keep this tab open until it finishes.')
     } catch (error) {
         if (error.name === 'EncryptedSelf') showWindows()
         message(error.message,error.name !== 'EncryptedSelf' || !!extra)
@@ -88,6 +90,7 @@ function stopWatching() {
 }
 
 function showWindows() {
+    el('advanced').open = true
     const manual = !window.showDirectoryPicker
     el('windows').hidden = false
     el('manual').hidden = !manual

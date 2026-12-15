@@ -6,10 +6,13 @@ const check = condition => { if (!condition) throw Error(invalid) }
 const view = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
 const offset = (v, at) => Number(v.getBigUint64(at))
 
-async function matches(bytes) {
-    if (bytes.length !== size) return false
+async function sha256(bytes) {
     const hash = await crypto.subtle.digest('SHA-256', bytes)
-    return Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2, '0')).join('') === digest
+    return Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2, '0')).join('')
+}
+
+async function matches(bytes) {
+    return bytes.length === size && await sha256(bytes) === digest
 }
 
 async function ctr(bytes, raw, counter) {
@@ -17,7 +20,35 @@ async function ctr(bytes, raw, counter) {
     return new Uint8Array(await crypto.subtle.decrypt({name:'AES-CTR', counter, length:128}, key, bytes))
 }
 
-async function metadata(bytes, source, type, rev) {
+// RPCS3's public APP table is data only. Pin both the revision and content.
+// The request is constant: no disc names, hashes or bytes are sent.
+const tableUrl = 'https://raw.githubusercontent.com/RPCS3/rpcs3/4e688e77212368e439317dfe913fb58ff9a1a10e/rpcs3/Crypto/key_vault.cpp'
+const tableHash = 'a2947ff6b681258c198552ec6344e16685e2df649018206daa3f41a0a1aadbd7'
+const retailHash = '9c3e5a1ec3ccb80d2bf8e9c0a5b22ab65f36f306209a2ac6b6ecb6e906dba1f4'
+
+async function retailParameters() {
+    const response = await fetch(tableUrl, {
+        credentials:'omit', referrerPolicy:'no-referrer', redirect:'error',
+        signal:AbortSignal.timeout(15000)
+    })
+    check(response.ok)
+    const data = await response.arrayBuffer()
+    check(await sha256(data) === tableHash)
+    const match = /0x0001,\s*KEY_APP,\s*"([0-9a-f]{64})",\s*"([0-9a-f]{32})"/i.exec(new TextDecoder().decode(data))
+    check(match)
+    return match.slice(1).map(hex => Uint8Array.from(hex.match(/../g), pair => parseInt(pair,16)))
+}
+
+async function parameters(source, type, rev, input) {
+    if (!source && type === 4 && rev === 1 && await sha256(input) === retailHash) {
+        try {
+            return await retailParameters()
+        } catch {
+            const error = Error('Automatic setup could not load or verify the public RPCS3 table. Check your connection and retry, or use the offline options.')
+            error.name = 'EncryptedSelf'
+            throw error
+        }
+    }
     // Parse only literal arrays in the installer's local vault. Never execute C#.
     const pattern = /selfType\s*==\s*(0x[\da-f]+|\d+)\s*&&\s*keyRev\s*==\s*(0x[\da-f]+|\d+)\s*\)\s*\{\s*erk\s*=\s*new\s+byte\[\]\s*\{([^}]*)\};\s*riv\s*=\s*new\s+byte\[\]\s*\{([^}]*)\}/gi
     const entry = [...source.matchAll(pattern)].find(m => Number(m[1]) === type && Number(m[2]) === rev)
@@ -28,7 +59,11 @@ async function metadata(bytes, source, type, rev) {
         throw error
     }
     const array = s => Uint8Array.from(s.match(/0x[\da-f]{2}/gi) || [], Number)
-    const raw = array(entry[3]), iv = array(entry[4])
+    return [array(entry[3]),array(entry[4])]
+}
+
+async function metadata(bytes, source, type, rev, input) {
+    const [raw,iv] = await parameters(source,type,rev,input)
     check(raw.length === 32 && iv.length === 16 && bytes.length >= 96)
     const key = await crypto.subtle.importKey('raw',raw,'AES-CBC',false,['encrypt','decrypt'])
     // Web Crypto strips PKCS#7. Append the encrypted padding block for unpadded CBC.
@@ -95,7 +130,7 @@ export async function extract(file, vault = '') {
     check(rev !== 0x8000 && offset(v,16) <= bytes.length)
     headers()
     const body = await metadata(bytes.subarray(v.getUint32(12)+32,offset(v,16)),vault,
-        v.getUint32(offset(v,40)+12),rev)
+        v.getUint32(offset(v,40)+12),rev,bytes)
     const m = view(body), total = m.getUint32(12), keys = m.getUint32(16), base = 32+48*total
     check(total <= 256 && base+keys*16 <= body.length)
     function key(i) {
