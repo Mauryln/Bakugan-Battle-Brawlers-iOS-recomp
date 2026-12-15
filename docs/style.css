@@ -61,3 +61,10 @@ footer{border-top:1px solid var(--line);font-size:13px}
 
 
 #elf:not([hidden]){display:block;text-align:center;font-size:14px;margin-top:14px}
+
+
+#windows{padding:16px 0;border-bottom:1px solid var(--line);font-size:14px}
+#windows a{color:var(--accent);text-decoration:underline}
+#windows button{margin-top:8px}
+#command{display:block;padding:12px;background:#10121c;overflow-wrap:anywhere;letter-spacing:0;user-select:all}
+#commands p{margin:14px 0 8px}

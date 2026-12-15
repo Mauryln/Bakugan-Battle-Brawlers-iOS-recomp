@@ -1,4 +1,4 @@
-import {extract} from './self.mjs'
+import {extract} from './self.mjs?v=3'
 
 const sector = 2048
 const root = 'PS3_GAME'

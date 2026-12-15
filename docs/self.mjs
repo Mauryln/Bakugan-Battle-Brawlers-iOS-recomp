@@ -21,8 +21,12 @@ async function metadata(bytes, source, type, rev) {
     // Parse only literal arrays in the installer's local vault. Never execute C#.
     const pattern = /selfType\s*==\s*(0x[\da-f]+|\d+)\s*&&\s*keyRev\s*==\s*(0x[\da-f]+|\d+)\s*\)\s*\{\s*erk\s*=\s*new\s+byte\[\]\s*\{([^}]*)\};\s*riv\s*=\s*new\s+byte\[\]\s*\{([^}]*)\}/gi
     const entry = [...source.matchAll(pattern)].find(m => Number(m[1]) === type && Number(m[2]) === rev)
-    if (!entry) throw Error('Encrypted EBOOT.BIN. Select your own key_vault.cs (type ' + type +
-        ', revision 0x' + rev.toString(16) + ') or a decrypted EBOOT.elf below.')
+    if (!entry) {
+        const error = Error(source ? 'The selected vault does not match this SELF (type ' + type +
+            ', revision 0x' + rev.toString(16) + ').' : 'Use BakuganSetup.exe above to decrypt EBOOT.BIN, or add your existing EBOOT.elf.')
+        error.name = 'EncryptedSelf'
+        throw error
+    }
     const array = s => Uint8Array.from(s.match(/0x[\da-f]{2}/gi) || [], Number)
     const raw = array(entry[3]), iv = array(entry[4])
     check(raw.length === 32 && iv.length === 16 && bytes.length >= 96)

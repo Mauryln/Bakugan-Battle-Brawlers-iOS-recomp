@@ -6,8 +6,8 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Bakugan Metal · ROMFS Builder</title>
-<link rel="stylesheet" href="style.css">
-<script type="module" src="app.mjs?v=2"></script>
+<link rel="stylesheet" href="style.css?v=3">
+<script type="module" src="app.mjs?v=3"></script>
 </head>
 <body>
 <header>
@@ -44,10 +44,21 @@
         <input id="aux" type="file" accept=".elf,.cs" hidden>
         <div class="row option">
             <div><strong>Encrypted EBOOT.BIN?</strong>
-            <p id="helper">Add your installer’s key_vault.cs or a decrypted EBOOT.elf.</p></div>
+            <p id="helper">Select your game first to use the Windows installer, or add EBOOT.elf or your local key_vault.cs.</p></div>
             <button id="add">Add file</button>
             <button id="clear" hidden>Remove</button>
         </div>
+        <section id="windows" hidden>
+            <h2>Use the Windows installer</h2>
+            <p>Extract the <a href="https://github.com/Mauryln/Bakugan-Battle-Brawlers-PS3-recomp/releases/tag/v1.5.2.7">Windows v1.5.2.7 ZIP ↗</a> into a dedicated folder. In desktop Chrome or Edge, select the folder containing <code>BakuganSetup.exe</code>. The builder saves a copy of EBOOT.BIN in a new subfolder. Next time, select that subfolder to reuse the verified ELF.</p>
+            <button id="setup">Choose installer folder</button>
+            <div id="commands" hidden>
+                <p>Open PowerShell in that folder and run this command. It only extracts the ELF and writes the installer log. Keep this tab open to pick up the result.</p>
+                <code id="command"></code>
+                <button id="copy">Copy command</button>
+            </div>
+            <p id="manual" hidden>Folder access is unavailable. Run this in PowerShell in your installer folder, replacing the ISO path, then use Add file to select EBOOT.elf.</p>
+        </section>
         <p role="status" id="status">Select a source to check your game files.</p>
         <progress hidden aria-label="Processing"></progress>
         <button id="waiting" disabled>Download romfs.img ↓</button>
@@ -58,7 +69,7 @@
         <h2>On your iPhone or iPad</h2>
         <p>Sign and install the release IPA, then open it once. In Files, copy <code>romfs.img</code> directly into <b>On My iPhone / iPad → Bakugan Battle Brawlers</b>. Reopen the app.</p>
         <details><summary>What do I need?</summary>
-        <p>Use your own European PS3 dump with decrypted disc sectors. A retail SELF inside the dump can still be encrypted. Only the installer’s local C# key arrays are read. No keys are included.</p>
+        <p>Use your own European PS3 dump with decrypted disc sectors. A retail SELF inside the dump can still be encrypted. The Windows option runs the original extractor on your PC. No keys are included.</p>
         <p>Use desktop Chrome or Edge for large downloads and allow at least 5 GB of free space. Other browsers may limit large downloads. Keep this tab and your source files open until saving finishes.</p>
         <p>The public Actions IPA tests the launcher. Playing requires building the game runner with your own generated PPU and SPU code.</p></details>
     </section>
