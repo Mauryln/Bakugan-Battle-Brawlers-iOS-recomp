@@ -8,16 +8,24 @@ const check = (ok, msg = 'Invalid ISO directory or truncated disc image.') => {
     if (!ok) throw Error(msg)
 }
 
+// Joliet can preserve lowercase asset names. Match the installer's uppercase
+// layout for both sources. prepare() restores the runner's exact EBOOT.elf name.
+function assetName(name) {
+    return name.replace(/[a-z]/g, c => c.toUpperCase())
+}
+
 export function folder(files) {
     const result = new Map()
     const roots = new Set()
     for (const file of files) {
         const parts = file.webkitRelativePath.split('/')
-        const index = parts.indexOf(root)
+        const index = parts.findIndex(part => assetName(part) === root)
         if (index < 0 || parts.some(p => skip.has(p))) continue
         roots.add(parts.slice(0,index).join('/'))
         check(roots.size === 1, 'Choose just one PS3_GAME folder.')
-        result.set(parts.slice(index).join('/'),file)
+        const path = assetName(parts.slice(index).join('/'))
+        check(!result.has(path), 'Duplicate game file after case normalization: ' + path)
+        result.set(path,file)
     }
     return result
 }
@@ -65,8 +73,9 @@ export async function iso(file) {
             const chars = d.getUint8(i+32)
             check(p <= length && chars > 0 && 33+chars <= n)
             if (chars === 1 && d.getUint8(i+33) <= 1) continue
-            const name = decoder.decode(new Uint8Array(d.buffer,i+33,chars)).replace(/;\d+$/,'').replace(/\.$/,'')
-            if ((!dir && name !== root) || skip.has(name)) continue
+            const raw = decoder.decode(new Uint8Array(d.buffer,i+33,chars)).replace(/;\d+$/,'').replace(/\.$/,'')
+            const name = assetName(raw)
+            if ((!dir && name !== root) || skip.has(raw)) continue
             const path = dir ? dir+'/'+name : name
             const flags = d.getUint8(i+25)
             check(!pending || pending.path === path)
@@ -95,9 +104,14 @@ export async function prepare(files, extra) {
     const sfo = files.get(root+'/PARAM.SFO')
     check(sfo && sfo.size < 1024*1024 && (await sfo.text()).includes('BLES00758'),
         'Select a BLES00758 (Europe) PS3_GAME folder or ISO with PARAM.SFO. Disc sectors must be decrypted.')
-    check(files.get(usr+'D00.ARC')?.size === 1891525040 && files.get(usr+'D00.BIN')?.size === 330640 &&
-        files.has(usr+'MOVIE/CLIENT_16_9.MP4') && Array.from(files.keys()).some(k=>k.startsWith(usr+'SOUND/ENGLISH/')),
-        'Missing or incomplete game data. Select the entire PS3_GAME folder.')
+    for (const [name,size] of [['D00.ARC',1891525040],['D00.BIN',330640]]) {
+        const file = files.get(usr+name)
+        check(file, 'Missing ' + usr + name + '. Select the complete European dump.')
+        check(file.size === size, name + ' has ' + file.size + ' bytes. Expected ' + size + ' for BLES00758.')
+    }
+    check(files.has(usr+'MOVIE/CLIENT_16_9.MP4'), 'Missing ' + usr + 'MOVIE/CLIENT_16_9.MP4.')
+    check(Array.from(files.keys()).some(k=>k.startsWith(usr+'SOUND/ENGLISH/')),
+        'Missing English audio under ' + usr + 'SOUND/ENGLISH/.')
     const isVault = extra && /\.cs$/i.test(extra.name)
     if (isVault) check(extra.size < 1024*1024, 'Select a small local key_vault.cs file.')
     const elf = usr+'EBOOT.elf'

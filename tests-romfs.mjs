@@ -11,6 +11,18 @@ test('folders exclude unrelated files and reject ambiguous dumps', () => {
     assert.throws(()=>folder([file,{webkitRelativePath:'other/PS3_GAME/PARAM.SFO'}]))
 })
 
+test('mixed-case game folders use the installer paths and reject ambiguous files', async () => {
+    const file = (path,size=1) => ({webkitRelativePath:'dump/ps3_game/UsrDir/'+path,size})
+    const arc = file('d00.arc',1891525040)
+    const files = folder([arc,file('d00.bin',330640),file('movie/client_16_9.mp4'),file('sound/English/a')])
+    files.set('PS3_GAME/PARAM.SFO',new Blob(['BLES00758']))
+    assert.equal(files.get('PS3_GAME/USRDIR/D00.ARC'),arc)
+    await assert.rejects(prepare(files),/EBOOT.BIN/)
+    assert.throws(()=>folder([arc,file('D00.ARC')]),/Duplicate/)
+    files.delete('PS3_GAME/USRDIR/D00.BIN')
+    await assert.rejects(prepare(files),/D00.BIN/)
+})
+
 test('ISO 9660 traversal strips version suffixes and bounds file extents', async () => {
     const data = new Uint8Array(24*2048)
     const d = new DataView(data.buffer)
@@ -28,8 +40,8 @@ test('ISO 9660 traversal strips version suffixes and bounds file extents', async
     data[17*2048] = 255
     d.setUint16(16*2048+128,2048,true)
     entry(16*2048+156,'\0',18,2048,2)
-    entry(18*2048,'PS3_GAME',19,2048,2)
-    entry(19*2048,'PARAM.SFO;1',20,3,0)
+    entry(18*2048,'ps3_game',19,2048,2)
+    entry(19*2048,'param.sfo;1',20,3,0)
     data.set(enc.encode('abc'),20*2048)
     const files = await iso(new Blob([data]))
     assert.equal(await files.get('PS3_GAME/PARAM.SFO').text(),'abc')

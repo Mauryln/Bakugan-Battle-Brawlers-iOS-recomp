@@ -1,4 +1,4 @@
-import {iso,folder,prepare} from './romfs.mjs'
+import {iso,folder,prepare} from './romfs.mjs?v=2'
 
 const el = id => document.getElementById(id)
 const status = el('status'), link = el('download')
