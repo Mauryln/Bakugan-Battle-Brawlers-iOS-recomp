@@ -1,0 +1,6 @@
+{
+  "title": "Bakugan: Battle Brawlers - iOS Recompilation",
+  "description": "Native iPhone and iPad port of Bakugan: Battle Brawlers for PS3, built with PS3Recomp from the European BLES00758 release. PPU and SPU code runs as native ARM64 code with a Metal renderer, optional MetalFX upscaling, touch controls, controller support, gyroscope aiming and a browser-based ROMFS builder. The unsigned release IPA ships no game data.",
+  "art": "screenshots/mainscreen.jpg",
+  "install_notes": "iOS or iPadOS 17+ and your own European PS3 copy (BLES00758) are required.\n\n1. Open the project's ROMFS Builder in desktop Chrome or Edge and select your decrypted-sector ISO, the extracted PS3_GAME folder or its parent. It builds romfs.img locally in the browser.\n2. Sign the release IPA Bakugan-Battle-Brawlers-iOS-1.0.18.ipa with your own profile that supports the required entitlements (extended virtual addressing and increased memory), for example through AltStore or SideStore.\n3. Install the signed app and launch it once.\n4. In the Files app, copy romfs.img into the Bakugan Battle Brawlers folder under On My iPhone/iPad.\n5. Reopen the app and start the game. Saves are kept in the app folder; back up game/dev_hdd0/home/00000001/savedata before uninstalling."
+}
