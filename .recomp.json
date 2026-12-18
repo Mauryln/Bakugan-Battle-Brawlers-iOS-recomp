@@ -35,5 +35,5 @@
     "Controller and gyroscope compatibility testing"
   ],
   "tags": ["bakugan", "ps3", "ios", "static-recompilation", "metal"],
-  "notes": "Native iPhone and iPad port of the European PS3 release (BLES00758). Static PPU/SPU recompilation to ARM64 with a Metal renderer, optional MetalFX upscaling, up to 16x anisotropic filtering, touch controls, controller and gyroscope support, and a browser-based ROMFS builder. The unsigned release IPA ships no game data and needs iOS/iPadOS 17+ with a signing profile that supports the required entitlements. Play requires your own BLES00758 copy prepared into romfs.img with the ROMFS Builder."
+  "notes": "Native iPhone and iPad port of the European PS3 release (BLES00758). Static PPU/SPU recompilation to ARM64 with a Metal renderer, optional MetalFX upscaling, up to 16x anisotropic filtering, touch controls, controller and gyroscope support. Needs iOS/iPadOS 17+ and a signing profile that supports the required entitlements."
 }
